@@ -10,6 +10,21 @@ struct GfxCommandBuffer;
 struct GfxRenderView;
 struct GfxPso;
 struct GfxTimelineSemaphore;
+struct GfxGpuHeapOwner;
+
+enum class GfxMemoryType : u32
+{
+    CpuVisible = 0u,
+    GpuOnly = 1u
+};
+
+struct GfxGpuHeap
+{
+    u8 *pCpu;
+    u64 gpuAddress;
+    u64 sizeBytes;
+    GfxGpuHeapOwner *pOwner;
+};
 
 enum class GfxResult : u32
 {
@@ -51,6 +66,13 @@ enum class GfxCullMode : u32
     None = 0u,
     Clockwise = 1u,
     CounterClockwise = 2u
+};
+
+enum class GfxPresentMode : u32
+{
+    Vsync = 0u,
+    Mailbox = 1u,
+    Immediate = 2u
 };
 
 struct GfxUint2
@@ -112,6 +134,7 @@ struct GfxDeviceCaps
     char deviceName[256];
     u32 queueCount;
     u32 maxPushDataSize;
+    f32 timestampPeriodNs;
     bool supportsShaderObject;
     bool supportsMeshShader;
     bool supportsDescriptorHeap;
@@ -149,6 +172,7 @@ struct GfxColorTargetDesc
 {
     GfxFormat format;
     u8 writeMask;
+    bool alphaBlend;
 };
 
 struct GfxGraphicsPsoDesc
@@ -159,6 +183,7 @@ struct GfxGraphicsPsoDesc
     u32 colorTargetCount;
     GfxFormat depthFormat;
     GfxCullMode cullMode;
+    u32 pushDataSizeBytes;
 };
 
 struct GfxColorAttachment
@@ -179,8 +204,17 @@ struct GfxRenderingDesc
 void gfxDestroyDevice(GfxDevice *pDevice);
 [[nodiscard]] const GfxDeviceCaps *gfxGetDeviceCaps(const GfxDevice *pDevice);
 [[nodiscard]] GfxUint2 gfxGetDrawableExtent(GfxDevice *pDevice, const PlatformNativeWindow *pNativeWindow);
+[[nodiscard]] u32 gfxGetSwapchainImageCount(const GfxDevice *pDevice);
+[[nodiscard]] GfxResult gfxSetPresentMode(GfxDevice *pDevice, GfxPresentMode mode);
 [[nodiscard]] GfxResult gfxSetSwapchainVsync(GfxDevice *pDevice, bool enabled);
 void gfxWaitIdle(GfxDevice *pDevice);
+
+[[nodiscard]] GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType memoryType);
+void gfxDestroyGpuHeap(GfxGpuHeap *pHeap);
+
+void gfxBeginGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
+void gfxEndGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
+[[nodiscard]] u64 gfxReadGpuTimeNs(const GfxDevice *pDevice, u32 slotIndex);
 
 [[nodiscard]] GfxTimelineSemaphore *gfxCreateTimelineSemaphore(GfxDevice *pDevice, u64 initialValue);
 void gfxDestroyTimelineSemaphore(GfxTimelineSemaphore *pSemaphore);

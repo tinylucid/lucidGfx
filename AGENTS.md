@@ -3,6 +3,11 @@
 `lucidGfx` is a high-performance, single-threaded, GPU-driven Vulkan 1.4 renderer targeting Linux / AMD RADV (RX 9070 XT).
 It uses a strict two-part split: `kitchen/` (offline CLI asset cookers) and `runtime/` (thin Vulkan renderer consuming pre-cooked binary blobs).
 
+## Performance Target
+
+- **Baseline:** **4K (`3840×2160`) @ `144 FPS`** (`6.94 ms` total frame budget).
+- All performance evaluations and technique trade-offs must be judged against this target resolution and frame rate.
+
 ## Source-of-Truth Docs (Read Before Editing)
 
 Read the relevant document in `docs/` before making architectural, build, or code changes:

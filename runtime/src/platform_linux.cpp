@@ -24,6 +24,10 @@ static void releaseKeyboard(PlatformWindow *pWindow);
 static void releasePointer(PlatformWindow *pWindow);
 static void releaseXkbState(PlatformWindow *pWindow);
 
+static void onSurfaceEnter(void *pData, wl_surface *pSurface, wl_output *pOutput);
+static void onSurfaceLeave(void *pData, wl_surface *pSurface, wl_output *pOutput);
+static void onSurfacePreferredBufferScale(void *pData, wl_surface *pSurface, i32 factor);
+static void onSurfacePreferredBufferTransform(void *pData, wl_surface *pSurface, u32 transform);
 static void onXdgWmBasePing(void *pData, xdg_wm_base *pWmBase, u32 serial);
 static void onXdgSurfaceConfigure(void *pData, xdg_surface *pXdgSurface, u32 serial);
 static void onXdgToplevelConfigure(void *pData, xdg_toplevel *pToplevel, i32 width, i32 height, wl_array *pStates);
@@ -50,6 +54,14 @@ static void onSeatCapabilities(void *pData, wl_seat *pSeat, u32 capabilities);
 static void onSeatName(void *pData, wl_seat *pSeat, const char *pName);
 static void onRegistryGlobal(void *pData, wl_registry *pRegistry, u32 name, const char *pInterface, u32 version);
 static void onRegistryGlobalRemove(void *pData, wl_registry *pRegistry, u32 name);
+
+static constexpr wl_surface_listener s_surfaceListener =
+{
+    onSurfaceEnter,
+    onSurfaceLeave,
+    onSurfacePreferredBufferScale,
+    onSurfacePreferredBufferTransform
+};
 
 static constexpr xdg_wm_base_listener s_xdgWmBaseListener =
 {
@@ -188,6 +200,58 @@ static void releaseXkbState(PlatformWindow *pWindow)
     }
 }
 
+static void updateSurfaceGeometry(PlatformWindow *pWindow)
+{
+    if (pWindow->bufferScale == 0u)
+    {
+        pWindow->bufferScale = 1u;
+    }
+
+    const u32 newWidth = pWindow->logicalWidth * pWindow->bufferScale;
+    const u32 newHeight = pWindow->logicalHeight * pWindow->bufferScale;
+
+    if ((newWidth != pWindow->width) || (newHeight != pWindow->height))
+    {
+        pWindow->width = newWidth;
+        pWindow->height = newHeight;
+        pWindow->wasResized = true;
+    }
+}
+
+static void onSurfaceEnter(void *pData, wl_surface *pSurface, wl_output *pOutput)
+{
+}
+
+static void onSurfaceLeave(void *pData, wl_surface *pSurface, wl_output *pOutput)
+{
+}
+
+static void onSurfacePreferredBufferScale(void *pData, wl_surface *pSurface, i32 factor)
+{
+    PlatformWindow *pWindow = asWindow(pData);
+    const u32 newScale = (factor > 0) ? static_cast<u32>(factor) : 1u;
+    if (newScale == pWindow->bufferScale)
+    {
+        return;
+    }
+
+    pWindow->bufferScale = newScale;
+    wl_surface_set_buffer_scale(pSurface, static_cast<i32>(newScale));
+
+    if (!pWindow->hasCompositorSize)
+    {
+        // Keep the requested physical startup size by scaling logical extents down to match HiDPI.
+        pWindow->logicalWidth = (pWindow->width + newScale - 1u) / newScale;
+        pWindow->logicalHeight = (pWindow->height + newScale - 1u) / newScale;
+    }
+
+    updateSurfaceGeometry(pWindow);
+}
+
+static void onSurfacePreferredBufferTransform(void *pData, wl_surface *pSurface, u32 transform)
+{
+}
+
 static void onXdgWmBasePing(void *pData, xdg_wm_base *pWmBase, u32 serial)
 {
     xdg_wm_base_pong(pWmBase, serial);
@@ -200,16 +264,11 @@ static void onXdgSurfaceConfigure(void *pData, xdg_surface *pXdgSurface, u32 ser
 
     if (pWindow->hasPendingSize)
     {
-        const u32 newWidth = pWindow->pendingWidth;
-        const u32 newHeight = pWindow->pendingHeight;
+        pWindow->logicalWidth = pWindow->pendingLogicalWidth;
+        pWindow->logicalHeight = pWindow->pendingLogicalHeight;
+        pWindow->hasCompositorSize = true;
         pWindow->hasPendingSize = false;
-
-        if ((newWidth != pWindow->width) || (newHeight != pWindow->height))
-        {
-            pWindow->width = newWidth;
-            pWindow->height = newHeight;
-            pWindow->wasResized = true;
-        }
+        updateSurfaceGeometry(pWindow);
     }
 
     pWindow->isConfigured = true;
@@ -220,8 +279,8 @@ static void onXdgToplevelConfigure(void *pData, xdg_toplevel *pToplevel, i32 wid
     PlatformWindow *pWindow = asWindow(pData);
     if ((width > 0) && (height > 0))
     {
-        pWindow->pendingWidth = static_cast<u32>(width);
-        pWindow->pendingHeight = static_cast<u32>(height);
+        pWindow->pendingLogicalWidth = static_cast<u32>(width);
+        pWindow->pendingLogicalHeight = static_cast<u32>(height);
         pWindow->hasPendingSize = true;
     }
 }
@@ -435,7 +494,7 @@ static void onRegistryGlobal(void *pData, wl_registry *pRegistry, u32 name, cons
 
     if (strcmp(pInterface, wl_compositor_interface.name) == 0)
     {
-        const u32 bindVersion = (version < 4u) ? version : 4u;
+        const u32 bindVersion = (version < 6u) ? version : 6u;
         pWindow->pCompositor = static_cast<wl_compositor*>(
             wl_registry_bind(pRegistry, name, &wl_compositor_interface, bindVersion)
         );
@@ -483,6 +542,10 @@ PlatformResult platformCreateWindow(const PlatformWindowDesc *pDesc, PlatformWin
 
     pOutWindow->width = pDesc->width;
     pOutWindow->height = pDesc->height;
+    pOutWindow->logicalWidth = pDesc->width;
+    pOutWindow->logicalHeight = pDesc->height;
+    pOutWindow->bufferScale = 1u;
+    pOutWindow->hasCompositorSize = false;
     pOutWindow->shouldClose = false;
     pOutWindow->isConfigured = false;
     pOutWindow->hasPendingSize = false;
@@ -528,6 +591,11 @@ PlatformResult platformCreateWindow(const PlatformWindowDesc *pDesc, PlatformWin
         platformLogError("Failed to create Wayland surface.");
         platformDestroyWindow(pOutWindow);
         return PlatformResult::PlatformError;
+    }
+
+    if (wl_surface_get_version(pOutWindow->pSurface) >= 6u)
+    {
+        wl_surface_add_listener(pOutWindow->pSurface, &s_surfaceListener, pOutWindow);
     }
 
     pOutWindow->pXdgSurface = xdg_wm_base_get_xdg_surface(pOutWindow->pXdgWmBase, pOutWindow->pSurface);

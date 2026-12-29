@@ -4,6 +4,8 @@
 
 * **Target Platform:** Linux (Mesa RADV) on AMD RX 9070 XT.
 
+* **Performance Target & Evaluation Baseline:** **4K (`3840×2160`) @ `144 FPS`** (`6.94 ms` total frame budget). All performance evaluations and comparisons of rendering techniques are conducted against this target resolution and frame rate.
+
 * **Language & Runtime:** Minimal C++ (`-fno-exceptions -fno-rtti`, no STL, no EASTL). Link `libc` normally so RADV and WSI initialize cleanly, but avoid calling `libc` in engine code—back allocations with a single `mmap` arena and custom math/string/file helpers.
 
 * **Vulkan 1.4 Feature Set:** `VK_EXT_descriptor_heap`, `VK_EXT_shader_object`, Dynamic Rendering, Buffer Device Address (BDA), `sync2`, Mesh Shaders, and Slang (precompiled offline to SPIR-V). No raytracing, no frame graph.

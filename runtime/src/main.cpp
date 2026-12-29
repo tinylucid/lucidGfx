@@ -1,13 +1,60 @@
 #include "runtime/src/gfx.h"
 #include "runtime/src/platform.h"
 
+#if defined(LUCID_DEBUG)
+    #include "runtime/src/debugOverlay.h"
+#endif
 
-static constexpr u32 DefaultWindowWidth = 1280u;
-static constexpr u32 DefaultWindowHeight = 720u;
+
+static constexpr u32 DefaultWindowWidth = 3840u;
+static constexpr u32 DefaultWindowHeight = 2160u;
 static constexpr u32 FramesInFlight = 2u;
 static constexpr u64 NanosPerSecond = 1000000000ull;
-static constexpr u64 TargetFrameNs = NanosPerSecond / 144ull;
+static constexpr u64 MailboxTargetFps = 144ull;
+static constexpr u64 TargetFrameNs = NanosPerSecond / MailboxTargetFps;
 static constexpr u64 ShaderArenaSizeBytes = 1024ull * 1024ull;
+
+enum class FramePaceMode : u32
+{
+    Vsync = 0u,
+    Mailbox144 = 1u,
+    Uncapped = 2u,
+    Count = 3u
+};
+
+#if defined(LUCID_DEBUG)
+static const char *getFramePaceLabel(FramePaceMode mode)
+{
+    switch (mode)
+    {
+        case FramePaceMode::Vsync:
+            return "VSYNC";
+        case FramePaceMode::Mailbox144:
+            return "MAILBOX 144";
+        case FramePaceMode::Uncapped:
+            return "UNCAPPED";
+        case FramePaceMode::Count:
+            return "VSYNC";
+    }
+    return "VSYNC";
+}
+#endif
+
+static GfxPresentMode getGfxPresentMode(FramePaceMode mode)
+{
+    switch (mode)
+    {
+        case FramePaceMode::Vsync:
+            return GfxPresentMode::Vsync;
+        case FramePaceMode::Mailbox144:
+            return GfxPresentMode::Mailbox;
+        case FramePaceMode::Uncapped:
+            return GfxPresentMode::Immediate;
+        case FramePaceMode::Count:
+            return GfxPresentMode::Vsync;
+    }
+    return GfxPresentMode::Vsync;
+}
 
 static const char *const VertexShaderPaths[] =
 {
@@ -26,86 +73,21 @@ static const char *const FragmentShaderPaths[] =
 };
 
 #if defined(LUCID_DEBUG)
-static u32 appendText(char *pDst, u32 pos, u32 cap, const char *pText)
+static const char *const DebugTextVertPaths[] =
 {
-    u32 i = 0u;
-    while ((pText[i] != '\0') && (pos + 1u < cap))
-    {
-        pDst[pos] = pText[i];
-        pos += 1u;
-        i += 1u;
-    }
-    pDst[pos] = '\0';
-    return pos;
-}
+    "cooked/shaders/debugText.vert.shdr"
+#if defined(LUCID_SHADER_DIR)
+    , LUCID_SHADER_DIR "/debugText.vert.shdr"
+#endif
+};
 
-static u32 appendU64(char *pDst, u32 pos, u32 cap, u64 value)
+static const char *const DebugTextFragPaths[] =
 {
-    char digits[24];
-    u32 digitCount = 0u;
-    if (value == 0u)
-    {
-        digits[digitCount] = '0';
-        digitCount += 1u;
-    }
-    else
-    {
-        while (value > 0u)
-        {
-            digits[digitCount] = static_cast<char>('0' + (value % 10u));
-            value /= 10u;
-            digitCount += 1u;
-        }
-    }
-
-    while ((digitCount > 0u) && (pos + 1u < cap))
-    {
-        digitCount -= 1u;
-        pDst[pos] = digits[digitCount];
-        pos += 1u;
-    }
-    pDst[pos] = '\0';
-    return pos;
-}
-
-static void logResizeDebug(u32 width, u32 height)
-{
-    char line[64];
-    u32 pos = 0u;
-    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), "Resize: ");
-    pos = appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), static_cast<u64>(width));
-    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), "x");
-    appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), static_cast<u64>(height));
-    platformLogInfo(line);
-}
-
-static void logFpsDebug(u64 frameCount, u64 elapsedNs)
-{
-    if ((frameCount == 0u) || (elapsedNs == 0u))
-    {
-        return;
-    }
-
-    const u64 fps = (frameCount * NanosPerSecond) / elapsedNs;
-    const u64 avgFrameUs = (elapsedNs / frameCount) / 1000ull;
-    const u64 avgMsWhole = avgFrameUs / 1000ull;
-    const u64 avgMsFrac = (avgFrameUs % 1000ull) / 10ull;
-
-    char line[96];
-    u32 pos = 0u;
-    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), "FPS: ");
-    pos = appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), fps);
-    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), " (");
-    pos = appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), avgMsWhole);
-    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), ".");
-    if (avgMsFrac < 10ull)
-    {
-        pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), "0");
-    }
-    pos = appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), avgMsFrac);
-    appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), " ms)");
-    platformLogInfo(line);
-}
+    "cooked/shaders/debugText.frag.shdr"
+#if defined(LUCID_SHADER_DIR)
+    , LUCID_SHADER_DIR "/debugText.frag.shdr"
+#endif
+};
 #endif
 
 static bool loadShaderBlob(const char *const *ppPaths, u32 pathCount,
@@ -211,10 +193,44 @@ int main()
     psoDesc.cullMode = GfxCullMode::None;
 
     GfxPso *pTrianglePso = gfxCreateGraphicsPso(pDevice, &psoDesc);
+#if defined(LUCID_DEBUG)
+    DebugOverlay debugOverlay{};
+    bool hasDebugOverlay = false;
+
+    u8 *pTextVertBytes = nullptr;
+    u64 textVertSizeBytes = 0u;
+    const u64 fragEndOffset = static_cast<u64>((pFragBytes - static_cast<u8*>(pShaderArena))) + fragSizeBytes;
+    const u64 textVertRemBytes = ShaderArenaSizeBytes - fragEndOffset;
+    if (loadShaderBlob(DebugTextVertPaths, static_cast<u32>(ARRAY_COUNT(DebugTextVertPaths)),
+                       static_cast<u8*>(pShaderArena) + fragEndOffset, textVertRemBytes,
+                       &pTextVertBytes, &textVertSizeBytes))
+    {
+        const u64 textVertEndOffset = static_cast<u64>((pTextVertBytes - static_cast<u8*>(pShaderArena))) +
+                                      textVertSizeBytes;
+        const u64 textFragRemBytes = ShaderArenaSizeBytes - textVertEndOffset;
+        u8 *pTextFragBytes = nullptr;
+        u64 textFragSizeBytes = 0u;
+        if (loadShaderBlob(DebugTextFragPaths, static_cast<u32>(ARRAY_COUNT(DebugTextFragPaths)),
+                           static_cast<u8*>(pShaderArena) + textVertEndOffset, textFragRemBytes,
+                           &pTextFragBytes, &textFragSizeBytes))
+        {
+            hasDebugOverlay = debugOverlayCreate(pDevice, pTextVertBytes, textVertSizeBytes,
+                                                 pTextFragBytes, textFragSizeBytes,
+                                                 GfxFormat::Bgra8Srgb, &debugOverlay);
+        }
+    }
+    if (!hasDebugOverlay)
+    {
+        platformLogError("Debug text overlay disabled (failed to load/create debugText shaders).");
+    }
+#endif
     platformMemoryFree(pShaderArena, ShaderArenaSizeBytes);
 
     if (pTrianglePso == nullptr)
     {
+#if defined(LUCID_DEBUG)
+        debugOverlayDestroy(&debugOverlay);
+#endif
         gfxDestroyDevice(pDevice);
         platformDestroyWindow(&window);
         return 1;
@@ -232,6 +248,9 @@ int main()
         gfxDestroyCommandPool(pCommandPools[1]);
         gfxDestroyCommandPool(pCommandPools[0]);
         gfxDestroyTimelineSemaphore(pFrameTimeline);
+#if defined(LUCID_DEBUG)
+        debugOverlayDestroy(&debugOverlay);
+#endif
         gfxDestroyPso(pTrianglePso);
         gfxDestroyDevice(pDevice);
         platformDestroyWindow(&window);
@@ -239,52 +258,39 @@ int main()
     }
 
     u64 frameValue = 0u;
-    bool vsyncEnabled = true;
+    FramePaceMode paceMode = FramePaceMode::Vsync;
     u64 nextFrameNs = platformGetTimeNs();
     u64 lastFrameNs = nextFrameNs;
 #if defined(LUCID_DEBUG)
-    static constexpr u64 ResizeLogDebounceNs = 250000000ull;
     u64 fpsWindowStartNs = nextFrameNs;
     u64 fpsFrameCount = 0u;
-    u64 lastResizeNs = 0u;
-    u32 pendingLogWidth = initialNativeWindow.width;
-    u32 pendingLogHeight = initialNativeWindow.height;
-    bool hasPendingResizeLog = false;
-    logResizeDebug(initialNativeWindow.width, initialNativeWindow.height);
+    u64 lastPublishedFps = 0u;
+    u64 lastCpuFrameNs = 0u;
+    u64 lastGpuFrameNs = 0u;
 #endif
 
     while (platformPumpEvents(&window))
     {
         const u64 nowNs = platformGetTimeNs();
-        const f64 deltaSeconds = static_cast<f64>(nowNs - lastFrameNs) * 1e-9;
+        const u64 frameDeltaNs = nowNs - lastFrameNs;
         lastFrameNs = nowNs;
-        (void)deltaSeconds;
+        (void)frameDeltaNs;
+
+#if defined(LUCID_DEBUG)
+        lastCpuFrameNs = frameDeltaNs;
+#endif
 
         const PlatformInputState input = platformGetInputState(&window);
         if (input.vsyncTogglePressed)
         {
-            vsyncEnabled = !vsyncEnabled;
-            (void)gfxSetSwapchainVsync(pDevice, vsyncEnabled);
+            const u32 nextIndex = (static_cast<u32>(paceMode) + 1u) % static_cast<u32>(FramePaceMode::Count);
+            paceMode = static_cast<FramePaceMode>(nextIndex);
+            (void)gfxSetPresentMode(pDevice, getGfxPresentMode(paceMode));
+            nextFrameNs = platformGetTimeNs();
         }
 
         const PlatformNativeWindow nativeWindow = platformGetNativeWindow(&window);
-        if (platformConsumeResizeFlag(&window))
-        {
-#if defined(LUCID_DEBUG)
-            pendingLogWidth = nativeWindow.width;
-            pendingLogHeight = nativeWindow.height;
-            lastResizeNs = nowNs;
-            hasPendingResizeLog = true;
-#endif
-        }
-
-#if defined(LUCID_DEBUG)
-        if (hasPendingResizeLog && ((nowNs - lastResizeNs) >= ResizeLogDebounceNs))
-        {
-            logResizeDebug(pendingLogWidth, pendingLogHeight);
-            hasPendingResizeLog = false;
-        }
-#endif
+        (void)platformConsumeResizeFlag(&window);
 
         if (frameValue >= FramesInFlight)
         {
@@ -294,7 +300,19 @@ int main()
             gfxWaitTimeline(waitPoint);
         }
 
-        GfxCommandPool *pCommandPool = pCommandPools[frameValue % FramesInFlight];
+        const u32 slotIndex = static_cast<u32>(frameValue % FramesInFlight);
+#if defined(LUCID_DEBUG)
+        if (frameValue >= FramesInFlight)
+        {
+            const u64 sampledGpuNs = gfxReadGpuTimeNs(pDevice, slotIndex);
+            if (sampledGpuNs > 0u)
+            {
+                lastGpuFrameNs = sampledGpuNs;
+            }
+        }
+#endif
+
+        GfxCommandPool *pCommandPool = pCommandPools[slotIndex];
         gfxResetCommandPool(pCommandPool);
 
         GfxCommandBuffer *pCommands = gfxBeginCommands(pCommandPool);
@@ -303,6 +321,9 @@ int main()
             const GfxSwapchainFrame frame = gfxAcquire(pCommands, &nativeWindow);
             if (frame.pRenderView != nullptr)
             {
+#if defined(LUCID_DEBUG)
+                gfxBeginGpuTimer(pCommands, slotIndex);
+#endif
                 GfxColorAttachment colorAttachment{};
                 colorAttachment.pRenderView = frame.pRenderView;
                 colorAttachment.load = GfxLoadOp::Clear;
@@ -319,7 +340,29 @@ int main()
                 gfxBeginRendering(pCommands, &renderingDesc);
                 gfxBindPso(pCommands, pTrianglePso);
                 gfxDraw(pCommands, nullptr, 3u, 1u, 0u, 0u);
+#if defined(LUCID_DEBUG)
+                if (hasDebugOverlay)
+                {
+                    DebugOverlayMetrics metrics{};
+                    metrics.pGpuName = (pCaps != nullptr) ? pCaps->deviceName : "Unknown GPU";
+                    metrics.fps = lastPublishedFps;
+                    metrics.cpuFrameNs = lastCpuFrameNs;
+                    metrics.gpuFrameNs = lastGpuFrameNs;
+                    metrics.frameIndex = frameValue;
+                    metrics.width = frame.extent.x;
+                    metrics.height = frame.extent.y;
+                    metrics.swapchainImageCount = gfxGetSwapchainImageCount(pDevice);
+                    metrics.pPresentMode = getFramePaceLabel(paceMode);
+
+                    debugOverlayBeginFrame(&debugOverlay, slotIndex, frame.extent.x, frame.extent.y);
+                    debugOverlayAddMetrics(&debugOverlay, &metrics);
+                    debugOverlayDraw(&debugOverlay, pCommands);
+                }
+#endif
                 gfxEndRendering(pCommands);
+#if defined(LUCID_DEBUG)
+                gfxEndGpuTimer(pCommands, slotIndex);
+#endif
                 gfxEndCommands(pCommands);
 
                 frameValue += 1u;
@@ -337,7 +380,7 @@ int main()
             }
         }
 
-        if (!vsyncEnabled)
+        if (paceMode == FramePaceMode::Mailbox144)
         {
             nextFrameNs += TargetFrameNs;
             const u64 afterFrameNs = platformGetTimeNs();
@@ -361,7 +404,7 @@ int main()
         const u64 fpsElapsedNs = fpsNowNs - fpsWindowStartNs;
         if (fpsElapsedNs >= NanosPerSecond)
         {
-            logFpsDebug(fpsFrameCount, fpsElapsedNs);
+            lastPublishedFps = (fpsFrameCount * NanosPerSecond) / fpsElapsedNs;
             fpsWindowStartNs = fpsNowNs;
             fpsFrameCount = 0u;
         }
@@ -369,6 +412,9 @@ int main()
     }
 
     gfxWaitIdle(pDevice);
+#if defined(LUCID_DEBUG)
+    debugOverlayDestroy(&debugOverlay);
+#endif
     gfxDestroyCommandPool(pCommandPools[1]);
     gfxDestroyCommandPool(pCommandPools[0]);
     gfxDestroyTimelineSemaphore(pFrameTimeline);

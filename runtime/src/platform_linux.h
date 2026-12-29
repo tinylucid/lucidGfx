@@ -44,8 +44,12 @@ struct PlatformWindow
 
     u32 width = 0u;
     u32 height = 0u;
-    u32 pendingWidth = 0u;
-    u32 pendingHeight = 0u;
+    u32 logicalWidth = 0u;
+    u32 logicalHeight = 0u;
+    u32 pendingLogicalWidth = 0u;
+    u32 pendingLogicalHeight = 0u;
+    u32 bufferScale = 1u;
+    bool hasCompositorSize = false;
     bool hasPendingSize = false;
     bool isConfigured = false;
     bool shouldClose = false;

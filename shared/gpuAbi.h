@@ -55,9 +55,35 @@ struct GPU_ALIGN(8) GpuPassPushData
     u64 passParamsBda;
 };
 
+// 32 bytes: single GPU-driven debug text glyph or solid rectangle (glyphIndex == 0xFFFFFFFF).
+struct GPU_ALIGN(16) GpuDebugTextGlyph
+{
+    float posX;
+    float posY;
+    float sizeX;
+    float sizeY;
+    u32 glyphIndex;
+    u32 colorRgba;
+    u32 pad0;
+    u32 pad1;
+};
+
+// 32 bytes: root params for debugText.slang passed via BDA pointer.
+struct GPU_ALIGN(16) GpuDebugTextParams
+{
+    u64 fontBda;
+    u64 glyphsBda;
+    float screenWidth;
+    float screenHeight;
+    u32 glyphCount;
+    u32 pad0;
+};
+
 #if !defined(__SLANG__)
     static_assert(sizeof(GpuVertex) == 32u, "GpuVertex must be 32 bytes.");
     static_assert(sizeof(GpuMeshlet) == 32u, "GpuMeshlet must be 32 bytes.");
     static_assert(sizeof(GpuVisibleCluster) == 32u, "GpuVisibleCluster must be 32 bytes.");
     static_assert(sizeof(GpuPassPushData) == 16u, "GpuPassPushData must be 16 bytes.");
+    static_assert(sizeof(GpuDebugTextGlyph) == 32u, "GpuDebugTextGlyph must be 32 bytes.");
+    static_assert(sizeof(GpuDebugTextParams) == 32u, "GpuDebugTextParams must be 32 bytes.");
 #endif

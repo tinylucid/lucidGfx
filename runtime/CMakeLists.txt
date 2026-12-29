@@ -72,6 +72,7 @@ add_executable(lucid_runtime
     src/main.cpp
     src/platform_linux.cpp
     src/gfx.cpp
+    src/debugOverlay.cpp
 )
 
 target_link_libraries(lucid_runtime PRIVATE
