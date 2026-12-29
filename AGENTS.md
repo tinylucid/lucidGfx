@@ -7,9 +7,9 @@ It uses a strict two-part split: `kitchen/` (offline CLI asset cookers) and `run
 
 Read the relevant document in `docs/` before making architectural, build, or code changes:
 
-- `docs/development_plan.md` — Active phase roadmap, rendering pipeline, and streaming architecture. Check the current phase before adding features.
-- `docs/coding_spec.md` — **Mandatory** C++ rules for `runtime/` and `shared/`.
-- `docs/project_organization.md` — Monorepo layout, dependency firewall, and CMake/Ninja presets.
+- `docs/vulkan_1_4_gpu_driven_renderer_development_plan.md` — Active phase roadmap, rendering pipeline, and streaming architecture. Check the current phase before adding features.
+- `docs/cpp_coding_specification.md` — **Mandatory** C++ rules for `runtime/` and `shared/`.
+- `docs/project_build_organization.md` — Monorepo layout, dependency firewall, and CMake/Ninja presets.
 
 Do not duplicate or contradict these docs. If an architectural decision changes, update the doc in `docs/` first.
 
@@ -26,9 +26,3 @@ cmake --preset runtime-debug      # Builds runtime only (verifies firewall)
 cmake --build --preset all-debug
 cmake --build --preset runtime-debug
 ```
-
-## External references
-
-Driver code, and referential projects paths:
-
-- `../repos/mesa/` - Driver source code (RAD-V)

@@ -1,7 +1,7 @@
 # C++ Coding Specification (`/runtime` & `/shared`)
 
 > **Scope:** This specification is strictly enforced for `/runtime` and `/shared`. `/cooker` tools follow the same spirit where practical, but may use C++ namespaces, classes, and STL at third-party library boundaries (OpenUSD, Slang, `meshoptimizer`, ImGui).
-> **For LLMs / Contributors:** Follow these rules strictly—especially regarding abstractions, ownership, and data layout. Do not write obvious or redundant comments.
+> **For LLMs / Contributors:** Follow these rules strictly—especially regarding abstractions, ownership, and data layout. Do not write obvious or redundant comments. Idea is to generate code of my style, not machine generated one where everything is inlined with short unreasonable variable names (x, y, x_xx, y_yy, weird abbrevs, etc etc).
 
 ## 1. Core Philosophy & Language Subset
 
@@ -15,7 +15,7 @@
 
   * No C++ standard library containers, algorithms, strings, streams (`iostream`), smart pointers, `std::function`, or `<thread>`.
 
-  * Use project-owned `Span<T>`, `Array<T>`, `StringView`, and minimal open-addressed flat hash maps only when truly needed.
+  * Implement first then use project-owned `Span<T>`, `Array<T>`, `StringView`.
 
   * In `/runtime`, include only freestanding C headers (`<stdint.h>`, `<stddef.h>`). Do not call `libc` allocation, string, or file I/O functions in engine code (`libc` is linked solely for RADV/WSI).
 
