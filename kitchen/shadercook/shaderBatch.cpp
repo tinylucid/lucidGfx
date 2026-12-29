@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <filesystem>
 #include <regex>
+#include <set>
 #include <stdio.h>
 #include <string.h>
 #include <thread>
@@ -28,7 +29,9 @@ static bool isNewerThan(const std::string &path, fs::file_time_type time);
 static std::vector<std::string> readDependencies(const ShaderCompileDesc &shader);
 static u32 compileShaders(const std::vector<ShaderCompileDesc> &shaders);
 static void compileWorker(const std::vector<ShaderCompileDesc> *pShaders, std::atomic<u32> *pNextIndex,
-                          std::atomic<u32> *pFailedCount);
+                          std::vector<std::vector<u8>> *pOutBlobs);
+static u32 publishShaders(const std::vector<ShaderCompileDesc> &shaders, const std::vector<std::vector<u8>> &blobs,
+                          fs::file_time_type startTime);
 static void collectDependencyDirs(const std::vector<ShaderCompileDesc> &shaders, std::vector<std::string> *pOutDirs);
 
 ShaderBatchResult shaderCookAll(const ShaderBatchDesc &desc)
@@ -333,32 +336,56 @@ static u32 compileShaders(const std::vector<ShaderCompileDesc> &shaders)
 {
     const u32 shaderCount = static_cast<u32>(shaders.size());
     const u32 workerCount = std::min(shaderCount, std::max(std::thread::hardware_concurrency(), 1u));
+    const fs::file_time_type startTime = fs::file_time_type::clock::now();
+    std::vector<std::vector<u8>> blobs(shaderCount);
     std::atomic<u32> nextIndex = 0u;
-    std::atomic<u32> failedCount = 0u;
 
     std::vector<std::thread> workers;
     for (u32 i = 0u; i < workerCount; i += 1u)
     {
-        workers.emplace_back(compileWorker, &shaders, &nextIndex, &failedCount);
+        workers.emplace_back(compileWorker, &shaders, &nextIndex, &blobs);
     }
     for (std::thread &worker : workers)
     {
         worker.join();
     }
-    return failedCount;
+    return publishShaders(shaders, blobs, startTime);
 }
 
 static void compileWorker(const std::vector<ShaderCompileDesc> *pShaders, std::atomic<u32> *pNextIndex,
-                          std::atomic<u32> *pFailedCount)
+                          std::vector<std::vector<u8>> *pOutBlobs)
 {
     for (u32 i = pNextIndex->fetch_add(1u); i < pShaders->size(); i = pNextIndex->fetch_add(1u))
     {
         const ShaderCompileDesc &shader = (*pShaders)[i];
-        const fs::file_time_type startTime = fs::file_time_type::clock::now();
-        if (!shaderCompile(shader))
+        if (!shaderCompile(shader, &(*pOutBlobs)[i]))
         {
             fprintf(stderr, "Failed to cook '%s' (%s).\n", shader.inputPath.c_str(), shader.entryPoint.c_str());
-            pFailedCount->fetch_add(1u);
+        }
+    }
+}
+
+// Writes all outputs together once compiled, so a running renderer never reloads mismatched stages of one file.
+static u32 publishShaders(const std::vector<ShaderCompileDesc> &shaders, const std::vector<std::vector<u8>> &blobs,
+                          fs::file_time_type startTime)
+{
+    std::set<std::string> brokenInputs;
+    for (usize i = 0u; i < shaders.size(); i += 1u)
+    {
+        if (blobs[i].empty())
+        {
+            brokenInputs.insert(shaders[i].inputPath);
+        }
+    }
+
+    u32 failedCount = 0u;
+    for (usize i = 0u; i < shaders.size(); i += 1u)
+    {
+        const ShaderCompileDesc &shader = shaders[i];
+        if ((brokenInputs.count(shader.inputPath) != 0u) ||
+            !kitchenWriteFileAtomic(shader.outputPath, blobs[i].data(), blobs[i].size()))
+        {
+            failedCount += 1u;
             continue;
         }
 
@@ -367,6 +394,7 @@ static void compileWorker(const std::vector<ShaderCompileDesc> *pShaders, std::a
         fs::last_write_time(shader.outputPath, startTime, error);
         printf("Cooked %s\n", shader.outputPath.c_str());
     }
+    return failedCount;
 }
 
 static void collectDependencyDirs(const std::vector<ShaderCompileDesc> &shaders, std::vector<std::string> *pOutDirs)

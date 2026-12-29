@@ -3,6 +3,7 @@
 #include "shared/baseTypes.h"
 
 #include <string>
+#include <vector>
 
 
 struct ShaderStageInfo
@@ -33,5 +34,5 @@ struct ShaderCompileDesc
 };
 
 bool shaderParseStage(const std::string &stageName, AssetShaderStage *pOutStage);
-// Leaves an existing output untouched on failure.
-bool shaderCompile(const ShaderCompileDesc &desc);
+// Produces the .shdr contents and writes the depfile; the caller writes the blob to outputPath.
+bool shaderCompile(const ShaderCompileDesc &desc, std::vector<u8> *pOutBlob);

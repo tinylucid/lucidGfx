@@ -8,7 +8,6 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include <vector>
 
 extern char **environ;
 
@@ -26,8 +25,8 @@ static bool readCompilerOutput(const ShaderCompileDesc &desc, const TempPaths &t
                                u32 outWorkgroupSize[3]);
 static void parseThreadGroupSize(const std::string &jsonText, u32 outSize[3]);
 static bool writeDepfile(const ShaderCompileDesc &desc, const TempPaths &temp);
-static bool writeShaderBlob(const ShaderCompileDesc &desc, const std::vector<u8> &spvBytes,
-                            const u32 workgroupSize[3]);
+static std::vector<u8> buildShaderBlob(const ShaderCompileDesc &desc, const std::vector<u8> &spvBytes,
+                                       const u32 workgroupSize[3]);
 
 bool shaderParseStage(const std::string &stageName, AssetShaderStage *pOutStage)
 {
@@ -42,7 +41,7 @@ bool shaderParseStage(const std::string &stageName, AssetShaderStage *pOutStage)
     return false;
 }
 
-bool shaderCompile(const ShaderCompileDesc &desc)
+bool shaderCompile(const ShaderCompileDesc &desc, std::vector<u8> *pOutBlob)
 {
     if (desc.entryPoint.size() >= AssetEntryPointMaxBytes)
     {
@@ -68,7 +67,11 @@ bool shaderCompile(const ShaderCompileDesc &desc)
     unlink(temp.json.c_str());
     unlink(temp.dep.c_str());
 
-    return ok && writeShaderBlob(desc, spvBytes, workgroupSize);
+    if (ok)
+    {
+        *pOutBlob = buildShaderBlob(desc, spvBytes, workgroupSize);
+    }
+    return ok;
 }
 
 static bool runSlangc(const ShaderCompileDesc &desc, const TempPaths &temp)
@@ -227,8 +230,8 @@ static bool writeDepfile(const ShaderCompileDesc &desc, const TempPaths &temp)
     return ok;
 }
 
-static bool writeShaderBlob(const ShaderCompileDesc &desc, const std::vector<u8> &spvBytes,
-                            const u32 workgroupSize[3])
+static std::vector<u8> buildShaderBlob(const ShaderCompileDesc &desc, const std::vector<u8> &spvBytes,
+                                       const u32 workgroupSize[3])
 {
     AssetShaderHeader header{};
     header.blob.magic = AssetMagicShdr;
@@ -248,5 +251,5 @@ static bool writeShaderBlob(const ShaderCompileDesc &desc, const std::vector<u8>
     std::vector<u8> blob(sizeof(AssetShaderHeader) + spvBytes.size());
     memcpy(blob.data(), &header, sizeof(AssetShaderHeader));
     memcpy(blob.data() + sizeof(AssetShaderHeader), spvBytes.data(), spvBytes.size());
-    return kitchenWriteFileAtomic(desc.outputPath, blob.data(), blob.size());
+    return blob;
 }

@@ -71,7 +71,9 @@ static bool cookSingle(int argc, char **ppArgv)
     desc.slangcPath = getArgValue(argc, ppArgv, "--slangc", DefaultSlangcPath);
     desc.entryPoint = pEntry;
     desc.debugInfo = kitchenHasArgFlag(argc, ppArgv, "--debug");
-    return shaderCompile(desc);
+
+    std::vector<u8> blob;
+    return shaderCompile(desc, &blob) && kitchenWriteFileAtomic(desc.outputPath, blob.data(), blob.size());
 }
 
 static const char *getArgValue(int argc, char **ppArgv, const char *pFlag, const char *pDefault)
