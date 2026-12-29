@@ -48,7 +48,9 @@
 
 * \[ \] Initialize Vulkan 1.4 on RADV + WSI swapchain, single `mmap` arena, and global `VK_EXT_descriptor_heap`.
 
-* \[ \] Implement `VK_EXT_shader_object` loading from `.shdr` (use `VK_SHADER_CREATE_LINK_STAGE_BIT_EXT` for mesh + fragment stages) and a non-blocking `inotify` watcher on `cooked/shaders/` for live `VkShaderEXT` hot-swapping.
+* \[ \] Implement `VK_EXT_shader_object` loading from `.shdr` (use `VK_SHADER_CREATE_LINK_STAGE_BIT_EXT` for mesh + fragment stages).
+
+* \[x\] Add a non-blocking `inotify` watcher on `cooked/shaders/` for live `VkShaderEXT` hot-swapping (debug builds only).
 
 * \[ \] Upload `.meshbin` into VRAM at startup via BDA; maintain `double` world positions on CPU and upload **camera-relative** `float` transforms to `InstanceData`.
 

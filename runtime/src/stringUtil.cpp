@@ -50,3 +50,16 @@ void stringCopyBounded(char *pDst, u32 dstCapacity, const char *pSrc)
     }
     pDst[length] = '\0';
 }
+
+bool stringConcatBounded(char *pDst, u32 dstCapacity, const char *pA, const char *pB)
+{
+    if ((pDst == nullptr) || (dstCapacity == 0u))
+    {
+        return false;
+    }
+
+    stringCopyBounded(pDst, dstCapacity, pA);
+    const u32 lengthA = static_cast<u32>(stringLength(pDst));
+    stringCopyBounded(pDst + lengthA, dstCapacity - lengthA, pB);
+    return (stringLength(pA) + stringLength(pB)) < dstCapacity;
+}

@@ -75,6 +75,8 @@ build/all-debug/bin/shadercook --all    # Cook stale shaders once
 build/all-debug/bin/shadercook --watch  # Same, then recook whenever a shader or include is saved
 ```
 
+Debug builds of `lucid_runtime` pick up recooked shaders while running. After changing `shared/gpuAbi.h`, rebuild and restart the runtime as well: its C++ structs would no longer match the reloaded shaders.
+
 ## 3. Dependency Management
 
 Dependencies are split into **small vendored git submodules** and **heavy system/prebuilt installs**:
@@ -132,4 +134,4 @@ Located via `PATH` or environment variables (`VULKAN_SDK`):
    * Archive pack: `pakcook` packs into a separate 4 KB-aligned `cooked/textures.pak` so texture edits never trigger a geometry repack.
 
 4. **Runtime Consumption:**
-   `runtime` watches `cooked/shaders/` via non-blocking `inotify` for live `VkShaderEXT` hot-swapping, loads small archive headers/root LODs at startup, and streams 4 KB-aligned payloads from `cooked/*.pak` via `io_uring` (`O_DIRECT`, registered fixed buffers/files).
+   `runtime` (debug builds) watches `cooked/shaders/` via non-blocking `inotify` for live `VkShaderEXT` hot-swapping, loads small archive headers/root LODs at startup, and streams 4 KB-aligned payloads from `cooked/*.pak` via `io_uring` (`O_DIRECT`, registered fixed buffers/files).

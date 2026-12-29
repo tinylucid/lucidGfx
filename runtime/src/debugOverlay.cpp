@@ -216,19 +216,9 @@ static void pushGlyph(DebugOverlay *pOverlay, const GpuDebugTextGlyph &glyph)
     pOverlay->glyphCount += 1u;
 }
 
-bool debugOverlayCreate(GfxDevice *pDevice,
-                        const GfxShaderStage *pVertexShader,
-                        const GfxShaderStage *pFragmentShader,
-                        GfxFormat colorFormat,
-                        DebugOverlay *pOutOverlay)
+static GfxPso *createOverlayPso(GfxDevice *pDevice, const GfxShaderStage *pVertexShader,
+                                const GfxShaderStage *pFragmentShader, GfxFormat colorFormat)
 {
-    if ((pDevice == nullptr) || (pVertexShader == nullptr) || (pFragmentShader == nullptr) || (pOutOverlay == nullptr))
-    {
-        return false;
-    }
-
-    pOutOverlay->pDevice = pDevice;
-
     GfxColorTargetDesc colorTarget{};
     colorTarget.format = colorFormat;
     colorTarget.writeMask = 0x0Fu;
@@ -242,8 +232,22 @@ bool debugOverlayCreate(GfxDevice *pDevice,
     psoDesc.depthFormat = GfxFormat::Undefined;
     psoDesc.cullMode = GfxCullMode::None;
     psoDesc.pushDataSizeBytes = static_cast<u32>(sizeof(u64));
+    return gfxCreateGraphicsPso(pDevice, &psoDesc);
+}
 
-    pOutOverlay->pPso = gfxCreateGraphicsPso(pDevice, &psoDesc);
+bool debugOverlayCreate(GfxDevice *pDevice,
+                        const GfxShaderStage *pVertexShader,
+                        const GfxShaderStage *pFragmentShader,
+                        GfxFormat colorFormat,
+                        DebugOverlay *pOutOverlay)
+{
+    if ((pDevice == nullptr) || (pVertexShader == nullptr) || (pFragmentShader == nullptr) || (pOutOverlay == nullptr))
+    {
+        return false;
+    }
+
+    pOutOverlay->pDevice = pDevice;
+    pOutOverlay->pPso = createOverlayPso(pDevice, pVertexShader, pFragmentShader, colorFormat);
     if (pOutOverlay->pPso == nullptr)
     {
         debugOverlayDestroy(pOutOverlay);
@@ -273,6 +277,27 @@ bool debugOverlayCreate(GfxDevice *pDevice,
         }
     }
 
+    return true;
+}
+
+bool debugOverlaySetShaders(DebugOverlay *pOverlay,
+                            const GfxShaderStage *pVertexShader,
+                            const GfxShaderStage *pFragmentShader,
+                            GfxFormat colorFormat)
+{
+    if ((pOverlay == nullptr) || (pVertexShader == nullptr) || (pFragmentShader == nullptr))
+    {
+        return false;
+    }
+
+    GfxPso *pNewPso = createOverlayPso(pOverlay->pDevice, pVertexShader, pFragmentShader, colorFormat);
+    if (pNewPso == nullptr)
+    {
+        return false;
+    }
+
+    gfxDestroyPso(pOverlay->pPso);
+    pOverlay->pPso = pNewPso;
     return true;
 }
 

@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -25,6 +26,7 @@ static void releasePointer(PlatformWindow *pWindow);
 static void releaseXkbState(PlatformWindow *pWindow);
 static void updateSurfaceGeometry(PlatformWindow *pWindow);
 static bool failDisplayConnection(PlatformWindow *pWindow);
+static const inotify_event *asInotifyEvent(const u8 *pBytes);
 
 static void onSurfaceEnter(void *pData, wl_surface *pSurface, wl_output *pOutput);
 static void onSurfaceLeave(void *pData, wl_surface *pSurface, wl_output *pOutput);
@@ -906,6 +908,96 @@ PlatformResult platformReadEntireFile(const char *pPath, void *pDstBuffer, u64 d
     *ppOutData = pDstBytes;
     *pOutSizeBytes = fileSizeBytes;
     return PlatformResult::Success;
+}
+
+PlatformResult platformCreateDirWatch(const char *const *ppDirPaths, u32 dirCount, PlatformDirWatch *pOutWatch)
+{
+    if ((ppDirPaths == nullptr) || (pOutWatch == nullptr))
+    {
+        return PlatformResult::InvalidArgument;
+    }
+
+    pOutWatch->hInotify = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (pOutWatch->hInotify < 0)
+    {
+        return PlatformResult::PlatformError;
+    }
+
+    // Cookers publish files with rename(), so a move is the only event that guarantees complete contents.
+    u32 watchedCount = 0u;
+    for (u32 i = 0u; i < dirCount; i += 1u)
+    {
+        if (inotify_add_watch(pOutWatch->hInotify, ppDirPaths[i], IN_MOVED_TO | IN_ONLYDIR) >= 0)
+        {
+            watchedCount += 1u;
+        }
+    }
+
+    if (watchedCount == 0u)
+    {
+        platformDestroyDirWatch(pOutWatch);
+        return PlatformResult::IoError;
+    }
+    return PlatformResult::Success;
+}
+
+void platformDestroyDirWatch(PlatformDirWatch *pWatch)
+{
+    if ((pWatch == nullptr) || (pWatch->hInotify < 0))
+    {
+        return;
+    }
+
+    close(pWatch->hInotify);
+    pWatch->hInotify = -1;
+    pWatch->eventOffsetBytes = 0u;
+    pWatch->eventSizeBytes = 0u;
+}
+
+bool platformNextChangedFile(PlatformDirWatch *pWatch, char *pOutFileName, u32 fileNameCapacity)
+{
+    if ((pWatch == nullptr) || (pWatch->hInotify < 0))
+    {
+        return false;
+    }
+
+    while (true)
+    {
+        if (pWatch->eventOffsetBytes >= pWatch->eventSizeBytes)
+        {
+            const isize result = read(pWatch->hInotify, pWatch->eventBytes, sizeof(pWatch->eventBytes));
+            if (result <= 0)
+            {
+                return false;
+            }
+            pWatch->eventOffsetBytes = 0u;
+            pWatch->eventSizeBytes = static_cast<u32>(result);
+        }
+
+        const inotify_event *pEvent = asInotifyEvent(pWatch->eventBytes + pWatch->eventOffsetBytes);
+        pWatch->eventOffsetBytes += static_cast<u32>(sizeof(inotify_event)) + pEvent->len;
+
+        if ((pEvent->mask & IN_IGNORED) != 0u)
+        {
+            platformLogError("A watched directory was removed; restart to watch it again.");
+        }
+        else if ((pEvent->mask & IN_Q_OVERFLOW) != 0u)
+        {
+            stringCopyBounded(pOutFileName, fileNameCapacity, "");
+            return true;
+        }
+        else if (pEvent->len > 0u)
+        {
+            stringCopyBounded(pOutFileName, fileNameCapacity, pEvent->name);
+            return true;
+        }
+    }
+}
+
+// The kernel pads events, so each one starts aligned within the aligned read buffer.
+static const inotify_event *asInotifyEvent(const u8 *pBytes)
+{
+    return reinterpret_cast<const inotify_event*>(pBytes);
 }
 
 u64 platformGetTimeNs()

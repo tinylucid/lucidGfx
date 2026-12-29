@@ -56,3 +56,15 @@ struct PlatformWindow
 
     PlatformInputState input{};
 };
+
+struct PlatformDirWatch
+{
+    DISALLOW_COPY_AND_MOVE(PlatformDirWatch);
+
+    PlatformDirWatch() = default;
+
+    i32 hInotify = -1;
+    u32 eventOffsetBytes = 0u;
+    u32 eventSizeBytes = 0u;
+    alignas(8) u8 eventBytes[4096]{};
+};

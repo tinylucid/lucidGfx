@@ -40,6 +40,11 @@ struct DebugOverlay
                                       const GfxShaderStage *pFragmentShader,
                                       GfxFormat colorFormat,
                                       DebugOverlay *pOutOverlay);
+// Keeps the current shaders on failure. The GPU must have finished all frames that drew the overlay.
+[[nodiscard]] bool debugOverlaySetShaders(DebugOverlay *pOverlay,
+                                          const GfxShaderStage *pVertexShader,
+                                          const GfxShaderStage *pFragmentShader,
+                                          GfxFormat colorFormat);
 void debugOverlayDestroy(DebugOverlay *pOverlay);
 
 void debugOverlayBeginFrame(DebugOverlay *pOverlay, u32 frameSlot, glm::uvec2 screenExtent);

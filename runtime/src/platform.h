@@ -6,6 +6,7 @@
 
 
 struct PlatformWindow;
+struct PlatformDirWatch;
 
 struct PlatformWindowDesc
 {
@@ -55,6 +56,13 @@ void platformMemoryFree(void *pPtr, u64 sizeBytes);
 
 [[nodiscard]] PlatformResult platformReadEntireFile(const char *pPath, void *pDstBuffer, u64 dstCapacityBytes,
                                                     u64 alignment, u8 **ppOutData, u64 *pOutSizeBytes);
+
+// Reports files moved into the given directories. Succeeds if at least one directory can be watched.
+[[nodiscard]] PlatformResult platformCreateDirWatch(const char *const *ppDirPaths, u32 dirCount,
+                                                    PlatformDirWatch *pOutWatch);
+void platformDestroyDirWatch(PlatformDirWatch *pWatch);
+// Never blocks. Returns false once no change is pending. An empty name means that any file may have changed.
+[[nodiscard]] bool platformNextChangedFile(PlatformDirWatch *pWatch, char *pOutFileName, u32 fileNameCapacity);
 
 [[nodiscard]] u64 platformGetTimeNs();
 void platformSleepUntilNs(u64 targetTimeNs);
