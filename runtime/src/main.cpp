@@ -1,10 +1,15 @@
 #include "runtime/src/gfx.h"
+#include "runtime/src/meshPass.h"
 #include "runtime/src/platform.h"
 #include "runtime/src/stringUtil.h"
 
 #if defined(LUCID_DEBUG)
     #include "runtime/src/debugOverlay.h"
 #endif
+
+#include <glm/common.hpp>
+#include <glm/gtc/constants.hpp>
+#include <glm/trigonometric.hpp>
 
 
 static constexpr glm::uvec2 DefaultWindowExtent{ 3840u, 2160u };
@@ -17,6 +22,11 @@ static constexpr u64 TargetFrameNs = NanosPerSecond / MailboxTargetFps;
 static constexpr u64 MinimizedSleepNs = 16000000ull;
 static constexpr u64 ShaderArenaSizeBytes = 1024ull * 1024ull;
 static constexpr u32 MaxPathBytes = 1024u;
+static constexpr const char *DefaultMeshPath = "cooked/nymph.meshbin";
+static constexpr f32 VerticalFovRadians = 0.7f;
+static constexpr f64 TurntableRadiansPerSecond = 0.4;
+
+static_assert(FramesInFlight <= MeshPassFrameSlots, "MeshPassFrameSlots must cover FramesInFlight.");
 
 #if defined(LUCID_DEBUG)
 static_assert(FramesInFlight <= DebugOverlayFrameSlots, "DebugOverlayFrameSlots must cover FramesInFlight.");
@@ -54,20 +64,32 @@ static constexpr const char *ShaderDirs[] =
 #endif
 };
 
+enum class ShaderSet : u32
+{
+    Triangle = 0u,
+    Meshlet = 1u,
+    DebugText = 2u,
+    Count = 3u
+};
+
+// The geometry stage is a vertex or mesh shader.
 struct ShaderFiles
 {
-    const char *pVertex;
+    const char *pName;
+    const char *pGeometry;
     const char *pFragment;
 };
 
-static constexpr ShaderFiles TriangleShaderFiles{ "triangle.vert.shdr", "triangle.frag.shdr" };
-#if defined(LUCID_DEBUG)
-static constexpr ShaderFiles DebugTextShaderFiles{ "debugText.vert.shdr", "debugText.frag.shdr" };
-#endif
+static constexpr ShaderFiles ShaderFilesLut[static_cast<u32>(ShaderSet::Count)] =
+{
+    { "triangle", "triangle.vert.shdr", "triangle.frag.shdr" },
+    { "meshlet", "meshlet.mesh.shdr", "meshlet.frag.shdr" },
+    { "debugText", "debugText.vert.shdr", "debugText.frag.shdr" }
+};
 
 struct ShaderPair
 {
-    GfxShaderStage vertex;
+    GfxShaderStage geometry;
     GfxShaderStage fragment;
 };
 
@@ -94,8 +116,7 @@ struct FrameStats
 struct ShaderReloadState
 {
     u64 lastChangeNs;
-    bool isTriangleStale;
-    bool isDebugTextStale;
+    bool isStale[static_cast<u32>(ShaderSet::Count)];
 };
 #endif
 
@@ -108,11 +129,16 @@ struct App
     PlatformWindow window{};
     GfxDevice *pDevice = nullptr;
     GfxPso *pTrianglePso = nullptr;
+    MeshPass meshPass{};
+    GfxRenderView *pDepthTarget = nullptr;
+    glm::uvec2 depthExtent{ 0u, 0u };
     GfxTimelineSemaphore *pFrameTimeline = nullptr;
     GfxCommandPool *pCommandPools[FramesInFlight]{};
     FramePaceMode paceMode = FramePaceMode::Vsync;
     u64 submittedFrameCount = 0u;
     u64 nextFrameNs = 0u;
+    u64 startTimeNs = 0u;
+    bool hasMesh = false;
 
 #if defined(LUCID_DEBUG)
     DebugOverlay debugOverlay{};
@@ -123,30 +149,35 @@ struct App
 #endif
 };
 
-static bool createApp(App *pApp);
-static bool createPsos(App *pApp);
+static bool createApp(App *pApp, const char *pMeshPath);
+static bool createPsos(App *pApp, const char *pMeshPath);
 static bool createShaderArena(ShaderArena *pOutArena);
 static GfxPso *createTrianglePso(GfxDevice *pDevice, ShaderArena *pArena);
-static bool loadShaderPair(const ShaderFiles &files, ShaderArena *pArena, ShaderPair *pOutPair);
+static bool createMeshPass(App *pApp, const char *pMeshPath, ShaderArena *pArena);
+static bool loadShaderPair(ShaderSet shaderSet, ShaderArena *pArena, ShaderPair *pOutPair);
 static bool loadShaderStage(const char *pFileName, ShaderArena *pArena, GfxShaderStage *pOutStage);
 static void destroyApp(App *pApp);
 static void updatePaceMode(App *pApp);
 static GfxResult renderFrame(App *pApp, bool *pOutPresented);
+static bool resizeDepthTarget(App *pApp, glm::uvec2 extent);
+static void waitForSubmittedFrames(const App *pApp);
+static void drawMesh(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent);
 static void paceFrame(App *pApp, bool wasPresented);
 
 #if defined(LUCID_DEBUG)
 static bool createDebugOverlay(App *pApp, ShaderArena *pArena);
 static void updateShaderReload(App *pApp);
 static bool isShaderFileOf(const ShaderFiles &files, const char *pFileName);
+static void reloadShaderSet(App *pApp, ShaderSet shaderSet, ShaderArena *pArena);
 static bool reloadTrianglePso(App *pApp, ShaderArena *pArena);
+static bool reloadMeshPass(App *pApp, ShaderArena *pArena);
 static bool reloadDebugOverlay(App *pApp, ShaderArena *pArena);
-static void logReloadResult(const char *pShaderName, bool isReloaded);
 static void beginFrameStats(FrameStats *pStats);
 static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent);
 static void endFrameStats(FrameStats *pStats, bool wasPresented);
 #endif
 
-static bool createApp(App *pApp)
+static bool createApp(App *pApp, const char *pMeshPath)
 {
     PlatformWindowDesc windowDesc{};
     windowDesc.pTitle = "lucidGfx";
@@ -182,7 +213,7 @@ static bool createApp(App *pApp)
     }
 #endif
 
-    if (!createPsos(pApp))
+    if (!createPsos(pApp, pMeshPath))
     {
         return false;
     }
@@ -205,6 +236,7 @@ static bool createApp(App *pApp)
     }
 
     pApp->nextFrameNs = platformGetTimeNs();
+    pApp->startTimeNs = pApp->nextFrameNs;
 #if defined(LUCID_DEBUG)
     pApp->stats.lastFrameStartNs = pApp->nextFrameNs;
     pApp->stats.fpsWindowStartNs = pApp->nextFrameNs;
@@ -212,7 +244,7 @@ static bool createApp(App *pApp)
     return true;
 }
 
-static bool createPsos(App *pApp)
+static bool createPsos(App *pApp, const char *pMeshPath)
 {
     ShaderArena arena{};
     if (!createShaderArena(&arena))
@@ -221,6 +253,11 @@ static bool createPsos(App *pApp)
     }
 
     pApp->pTrianglePso = createTrianglePso(pApp->pDevice, &arena);
+    pApp->hasMesh = createMeshPass(pApp, pMeshPath, &arena);
+    if (!pApp->hasMesh)
+    {
+        platformLogInfo("No mesh loaded; drawing the test triangle. Pass a .meshbin path as the first argument.");
+    }
 #if defined(LUCID_DEBUG)
     if (pApp->pTrianglePso != nullptr)
     {
@@ -252,7 +289,7 @@ static bool createShaderArena(ShaderArena *pOutArena)
 static GfxPso *createTrianglePso(GfxDevice *pDevice, ShaderArena *pArena)
 {
     ShaderPair shaders{};
-    if (!loadShaderPair(TriangleShaderFiles, pArena, &shaders))
+    if (!loadShaderPair(ShaderSet::Triangle, pArena, &shaders))
     {
         return nullptr;
     }
@@ -262,18 +299,27 @@ static GfxPso *createTrianglePso(GfxDevice *pDevice, ShaderArena *pArena)
     colorTarget.writeMask = 0x0Fu;
 
     GfxGraphicsPsoDesc psoDesc{};
-    psoDesc.vertex = shaders.vertex;
+    psoDesc.vertex = shaders.geometry;
     psoDesc.fragment = shaders.fragment;
     psoDesc.pColorTargets = &colorTarget;
     psoDesc.colorTargetCount = 1u;
-    psoDesc.depthFormat = GfxFormat::Undefined;
+    psoDesc.depthMode = GfxDepthMode::Disabled;
     psoDesc.cullMode = GfxCullMode::None;
     return gfxCreateGraphicsPso(pDevice, &psoDesc);
 }
 
-static bool loadShaderPair(const ShaderFiles &files, ShaderArena *pArena, ShaderPair *pOutPair)
+static bool createMeshPass(App *pApp, const char *pMeshPath, ShaderArena *pArena)
 {
-    return loadShaderStage(files.pVertex, pArena, &pOutPair->vertex) &&
+    ShaderPair shaders{};
+    return loadShaderPair(ShaderSet::Meshlet, pArena, &shaders) &&
+           meshPassCreate(pApp->pDevice, pMeshPath, &shaders.geometry, &shaders.fragment, SwapchainFormat,
+                          &pApp->meshPass);
+}
+
+static bool loadShaderPair(ShaderSet shaderSet, ShaderArena *pArena, ShaderPair *pOutPair)
+{
+    const ShaderFiles &files = ShaderFilesLut[static_cast<u32>(shaderSet)];
+    return loadShaderStage(files.pGeometry, pArena, &pOutPair->geometry) &&
            loadShaderStage(files.pFragment, pArena, &pOutPair->fragment);
 }
 
@@ -318,6 +364,8 @@ static void destroyApp(App *pApp)
     debugOverlayDestroy(&pApp->debugOverlay);
     platformDestroyDirWatch(&pApp->shaderWatch);
 #endif
+    gfxDestroyDepthTarget(pApp->pDepthTarget);
+    meshPassDestroy(&pApp->meshPass);
     gfxDestroyPso(pApp->pTrianglePso);
     gfxDestroyDevice(pApp->pDevice);
     platformDestroyWindow(&pApp->window);
@@ -373,6 +421,12 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
         return frame.result;
     }
 
+    if (!resizeDepthTarget(pApp, frame.extent))
+    {
+        gfxEndCommands(pCommands);
+        return GfxResult::OutOfMemory;
+    }
+
 #if defined(LUCID_DEBUG)
     const u64 cpuWorkStartNs = platformGetTimeNs();
     gfxBeginGpuTimer(pCommands, slotIndex);
@@ -384,13 +438,27 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
     colorAttachment.store = GfxStoreOp::Store;
     colorAttachment.clear = glm::vec4(0.06f, 0.08f, 0.12f, 1.0f);
 
+    GfxDepthAttachment depthAttachment{};
+    depthAttachment.pRenderView = pApp->pDepthTarget;
+    depthAttachment.load = GfxLoadOp::Clear;
+    depthAttachment.store = GfxStoreOp::Discard;
+    depthAttachment.clear = 0.0f;
+
     GfxRenderingDesc renderingDesc{};
     renderingDesc.pColors = &colorAttachment;
     renderingDesc.colorCount = 1u;
+    renderingDesc.pDepth = &depthAttachment;
 
     gfxBeginRendering(pCommands, &renderingDesc);
-    gfxBindPso(pCommands, pApp->pTrianglePso);
-    gfxDraw(pCommands, 0u, 3u, 1u, 0u, 0u);
+    if (pApp->hasMesh)
+    {
+        drawMesh(pApp, pCommands, slotIndex, frame.extent);
+    }
+    else
+    {
+        gfxBindPso(pCommands, pApp->pTrianglePso);
+        gfxDraw(pCommands, 0u, 3u, 1u, 0u, 0u);
+    }
 #if defined(LUCID_DEBUG)
     drawDebugOverlay(pApp, pCommands, slotIndex, frame.extent);
 #endif
@@ -420,6 +488,67 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
     return GfxResult::Success;
 }
 
+static bool resizeDepthTarget(App *pApp, glm::uvec2 extent)
+{
+    if ((pApp->pDepthTarget != nullptr) && (pApp->depthExtent == extent))
+    {
+        return true;
+    }
+
+    waitForSubmittedFrames(pApp);
+    gfxDestroyDepthTarget(pApp->pDepthTarget);
+    pApp->pDepthTarget = gfxCreateDepthTarget(pApp->pDevice, extent);
+    pApp->depthExtent = extent;
+    if (pApp->pDepthTarget == nullptr)
+    {
+        platformLogError("Failed to create the depth target.");
+        return false;
+    }
+    return true;
+}
+
+static void waitForSubmittedFrames(const App *pApp)
+{
+    GfxTimelinePoint lastFrame{};
+    lastFrame.pSemaphore = pApp->pFrameTimeline;
+    lastFrame.value = pApp->submittedFrameCount;
+    gfxWaitTimeline(lastFrame);
+}
+
+// Frames the mesh and spins it around its vertical axis.
+static void drawMesh(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent)
+{
+    const f64 elapsedSeconds = static_cast<f64>(platformGetTimeNs() - pApp->startTimeNs) /
+                               static_cast<f64>(NanosPerSecond);
+    const f32 angle = static_cast<f32>(glm::mod(elapsedSeconds * TurntableRadiansPerSecond, 2.0 * glm::pi<f64>()));
+    const f32 sinAngle = glm::sin(angle);
+    const f32 cosAngle = glm::cos(angle);
+    const glm::mat3 rotation(glm::vec3(cosAngle, 0.0f, -sinAngle),
+                             glm::vec3(0.0f, 1.0f, 0.0f),
+                             glm::vec3(sinAngle, 0.0f, cosAngle));
+
+    const f32 aspect = static_cast<f32>(extent.x) / static_cast<f32>(extent.y);
+    const f32 tanHalfFovY = glm::tan(VerticalFovRadians * 0.5f);
+    const f32 halfFovMin = glm::atan(tanHalfFovY * glm::min(aspect, 1.0f));
+    const f32 radius = pApp->meshPass.boundsRadius;
+    const f32 distance = radius / glm::sin(halfFovMin);
+
+    // Reverse-Z projection with an infinite far plane; the camera looks along -Z and +Y points up on screen.
+    glm::mat4 relativeToClip(0.0f);
+    relativeToClip[0][0] = 1.0f / (tanHalfFovY * aspect);
+    relativeToClip[1][1] = -1.0f / tanHalfFovY;
+    relativeToClip[2][3] = -1.0f;
+    relativeToClip[3][2] = distance * 0.01f;
+
+    MeshPassDrawDesc drawDesc{};
+    drawDesc.cameraPosition = glm::dvec3(0.0, 0.0, static_cast<f64>(distance));
+    drawDesc.instancePosition = -glm::dvec3(rotation * pApp->meshPass.boundsCenter);
+    drawDesc.instanceRotation = rotation;
+    drawDesc.relativeToClip = relativeToClip;
+    drawDesc.frameSlot = slotIndex;
+    meshPassDraw(&pApp->meshPass, pCommands, &drawDesc);
+}
+
 static void paceFrame(App *pApp, bool wasPresented)
 {
     if (!wasPresented)
@@ -444,8 +573,8 @@ static void paceFrame(App *pApp, bool wasPresented)
 static bool createDebugOverlay(App *pApp, ShaderArena *pArena)
 {
     ShaderPair shaders{};
-    return loadShaderPair(DebugTextShaderFiles, pArena, &shaders) &&
-           debugOverlayCreate(pApp->pDevice, &shaders.vertex, &shaders.fragment, SwapchainFormat,
+    return loadShaderPair(ShaderSet::DebugText, pArena, &shaders) &&
+           debugOverlayCreate(pApp->pDevice, &shaders.geometry, &shaders.fragment, SwapchainFormat,
                               &pApp->debugOverlay);
 }
 
@@ -455,49 +584,82 @@ static void updateShaderReload(App *pApp)
     char fileName[MaxPathBytes];
     while (platformNextChangedFile(&pApp->shaderWatch, fileName, MaxPathBytes))
     {
-        const bool isTriangleFile = isShaderFileOf(TriangleShaderFiles, fileName);
-        const bool isDebugTextFile = isShaderFileOf(DebugTextShaderFiles, fileName);
-        pReload->isTriangleStale = pReload->isTriangleStale || isTriangleFile;
-        pReload->isDebugTextStale = pReload->isDebugTextStale || isDebugTextFile;
-        if (isTriangleFile || isDebugTextFile)
+        for (u32 i = 0u; i < ARRAY_COUNT(ShaderFilesLut); i += 1u)
         {
-            pReload->lastChangeNs = platformGetTimeNs();
+            if (isShaderFileOf(ShaderFilesLut[i], fileName))
+            {
+                pReload->isStale[i] = true;
+                pReload->lastChangeNs = platformGetTimeNs();
+            }
         }
     }
 
-    const bool isStale = pReload->isTriangleStale || pReload->isDebugTextStale;
-    if (!isStale || ((platformGetTimeNs() - pReload->lastChangeNs) < ShaderReloadDelayNs))
+    bool isAnyStale = false;
+    for (u32 i = 0u; i < ARRAY_COUNT(pReload->isStale); i += 1u)
+    {
+        isAnyStale = isAnyStale || pReload->isStale[i];
+    }
+    if (!isAnyStale || ((platformGetTimeNs() - pReload->lastChangeNs) < ShaderReloadDelayNs))
     {
         return;
     }
 
-    ShaderArena arena{};
-    if (createShaderArena(&arena))
-    {
-        // In-flight frames may still use the shaders that are about to be destroyed.
-        GfxTimelinePoint lastFrame{};
-        lastFrame.pSemaphore = pApp->pFrameTimeline;
-        lastFrame.value = pApp->submittedFrameCount;
-        gfxWaitTimeline(lastFrame);
+    // In-flight frames may still use the shaders that are about to be destroyed.
+    waitForSubmittedFrames(pApp);
 
-        if (pReload->isTriangleStale)
+    ShaderArena arena{};
+    const bool hasArena = createShaderArena(&arena);
+    for (u32 i = 0u; i < ARRAY_COUNT(pReload->isStale); i += 1u)
+    {
+        if (hasArena && pReload->isStale[i])
         {
-            logReloadResult("triangle", reloadTrianglePso(pApp, &arena));
+            reloadShaderSet(pApp, static_cast<ShaderSet>(i), &arena);
         }
-        if (pReload->isDebugTextStale)
-        {
-            logReloadResult("debugText", reloadDebugOverlay(pApp, &arena));
-        }
-        platformMemoryFree(arena.pBytes, arena.capacityBytes);
+        pReload->isStale[i] = false;
     }
-    pReload->isTriangleStale = false;
-    pReload->isDebugTextStale = false;
+    platformMemoryFree(arena.pBytes, arena.capacityBytes);
 }
 
 static bool isShaderFileOf(const ShaderFiles &files, const char *pFileName)
 {
     const bool isAnyFile = pFileName[0] == '\0';
-    return isAnyFile || stringEquals(pFileName, files.pVertex) || stringEquals(pFileName, files.pFragment);
+    return isAnyFile || stringEquals(pFileName, files.pGeometry) || stringEquals(pFileName, files.pFragment);
+}
+
+static void reloadShaderSet(App *pApp, ShaderSet shaderSet, ShaderArena *pArena)
+{
+    bool isReloaded = false;
+    switch (shaderSet)
+    {
+        case ShaderSet::Triangle:
+            isReloaded = reloadTrianglePso(pApp, pArena);
+            break;
+        case ShaderSet::Meshlet:
+            if (!pApp->hasMesh)
+            {
+                return;
+            }
+            isReloaded = reloadMeshPass(pApp, pArena);
+            break;
+        case ShaderSet::DebugText:
+            isReloaded = reloadDebugOverlay(pApp, pArena);
+            break;
+        case ShaderSet::Count:
+            return;
+    }
+
+    char message[128];
+    const char *pShaderName = ShaderFilesLut[static_cast<u32>(shaderSet)].pName;
+    if (isReloaded)
+    {
+        stringConcatBounded(message, sizeof(message), "Reloaded shader ", pShaderName);
+        platformLogInfo(message);
+    }
+    else
+    {
+        stringConcatBounded(message, sizeof(message), "Keeping the previous version of shader ", pShaderName);
+        platformLogError(message);
+    }
 }
 
 static bool reloadTrianglePso(App *pApp, ShaderArena *pArena)
@@ -513,6 +675,13 @@ static bool reloadTrianglePso(App *pApp, ShaderArena *pArena)
     return true;
 }
 
+static bool reloadMeshPass(App *pApp, ShaderArena *pArena)
+{
+    ShaderPair shaders{};
+    return loadShaderPair(ShaderSet::Meshlet, pArena, &shaders) &&
+           meshPassSetShaders(&pApp->meshPass, &shaders.geometry, &shaders.fragment, SwapchainFormat);
+}
+
 static bool reloadDebugOverlay(App *pApp, ShaderArena *pArena)
 {
     if (!pApp->hasDebugOverlay)
@@ -522,23 +691,8 @@ static bool reloadDebugOverlay(App *pApp, ShaderArena *pArena)
     }
 
     ShaderPair shaders{};
-    return loadShaderPair(DebugTextShaderFiles, pArena, &shaders) &&
-           debugOverlaySetShaders(&pApp->debugOverlay, &shaders.vertex, &shaders.fragment, SwapchainFormat);
-}
-
-static void logReloadResult(const char *pShaderName, bool isReloaded)
-{
-    char message[128];
-    if (isReloaded)
-    {
-        stringConcatBounded(message, sizeof(message), "Reloaded shader ", pShaderName);
-        platformLogInfo(message);
-    }
-    else
-    {
-        stringConcatBounded(message, sizeof(message), "Keeping the previous version of shader ", pShaderName);
-        platformLogError(message);
-    }
+    return loadShaderPair(ShaderSet::DebugText, pArena, &shaders) &&
+           debugOverlaySetShaders(&pApp->debugOverlay, &shaders.geometry, &shaders.fragment, SwapchainFormat);
 }
 
 static void beginFrameStats(FrameStats *pStats)
@@ -589,10 +743,12 @@ static void endFrameStats(FrameStats *pStats, bool wasPresented)
 }
 #endif
 
-int main()
+int main(int argc, char **ppArgv)
 {
+    const char *pMeshPath = (argc > 1) ? ppArgv[1] : DefaultMeshPath;
+
     App app{};
-    if (!createApp(&app))
+    if (!createApp(&app, pMeshPath))
     {
         destroyApp(&app);
         return 1;

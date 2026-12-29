@@ -54,6 +54,7 @@ void platformDestroyWindow(PlatformWindow *pWindow);
 [[nodiscard]] void *platformMemoryAlloc(u64 sizeBytes);
 void platformMemoryFree(void *pPtr, u64 sizeBytes);
 
+[[nodiscard]] PlatformResult platformGetFileSize(const char *pPath, u64 *pOutSizeBytes);
 [[nodiscard]] PlatformResult platformReadEntireFile(const char *pPath, void *pDstBuffer, u64 dstCapacityBytes,
                                                     u64 alignment, u8 **ppOutData, u64 *pOutSizeBytes);
 

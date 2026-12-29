@@ -48,13 +48,15 @@
 
 * \[ \] Initialize Vulkan 1.4 on RADV + WSI swapchain, single `mmap` arena, and global `VK_EXT_descriptor_heap`.
 
-* \[ \] Implement `VK_EXT_shader_object` loading from `.shdr` (use `VK_SHADER_CREATE_LINK_STAGE_BIT_EXT` for mesh + fragment stages).
+* \[x\] Implement `VK_EXT_shader_object` loading from `.shdr` (use `VK_SHADER_CREATE_LINK_STAGE_BIT_EXT` for mesh + fragment stages).
 
 * \[x\] Add a non-blocking `inotify` watcher on `cooked/shaders/` for live `VkShaderEXT` hot-swapping (debug builds only).
 
-* \[ \] Upload `.meshbin` into VRAM at startup via BDA; maintain `double` world positions on CPU and upload **camera-relative** `float` transforms to `InstanceData`.
+* \[x\] Upload `.meshbin` into VRAM at startup via BDA; maintain `double` world positions on CPU and upload **camera-relative** `float` transforms to `InstanceData`.
 
-* \[ \] Implement single-pass Dynamic Rendering: Mesh Shader $\rightarrow$ Reverse-Z `D32_SFLOAT` depth + `RG32_UINT` Visibility Buffer (`r = visible_cluster_idx`, `g = triangle_id`).
+* \[x\] Implement single-pass Dynamic Rendering: Mesh Shader $\rightarrow$ Reverse-Z `D32_SFLOAT` depth with directly shaded meshlets.
+
+* \[ \] Replace direct shading with an `RG32_UINT` Visibility Buffer (`r = visible_cluster_idx`, `g = triangle_id`).
 
 * \[ \] Add a debug `8x8` compute shading pass that reads the visibility buffer and outputs meshlet ID, triangle ID, or interpolated normal colors.
 

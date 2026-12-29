@@ -73,6 +73,7 @@ add_executable(lucid_runtime
     src/platform_linux.cpp
     src/gfx.cpp
     src/debugOverlay.cpp
+    src/meshPass.cpp
     src/stringUtil.cpp
 )
 

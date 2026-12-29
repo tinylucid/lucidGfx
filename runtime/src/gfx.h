@@ -83,6 +83,15 @@ enum class GfxPresentMode : u32
     Count = 3u
 };
 
+// Depth is reverse-Z: 1 at the near plane, 0 at infinity, and nearer fragments compare greater.
+enum class GfxDepthMode : u32
+{
+    Disabled = 0u,
+    ReadOnly = 1u,
+    ReadWrite = 2u,
+    Count = 3u
+};
+
 struct GfxViewport
 {
     glm::vec2 origin;
@@ -116,6 +125,7 @@ struct GfxDeviceCaps
     char deviceName[256];
     u32 queueCount;
     u32 maxPushDataSize;
+    u32 maxMeshTaskGroupCount;
     f32 timestampPeriodNs;
     bool supportsShaderObject;
     bool supportsMeshShader;
@@ -159,13 +169,15 @@ struct GfxColorTargetDesc
     bool alphaBlend;
 };
 
+// Set either vertex or mesh, not both.
 struct GfxGraphicsPsoDesc
 {
     GfxShaderStage vertex;
+    GfxShaderStage mesh;
     GfxShaderStage fragment;
     const GfxColorTargetDesc *pColorTargets;
     u32 colorTargetCount;
-    GfxFormat depthFormat;
+    GfxDepthMode depthMode;
     GfxCullMode cullMode;
     u32 pushDataSizeBytes;
 };
@@ -178,10 +190,19 @@ struct GfxColorAttachment
     glm::vec4 clear;
 };
 
+struct GfxDepthAttachment
+{
+    GfxRenderView *pRenderView;
+    GfxLoadOp load;
+    GfxStoreOp store;
+    f32 clear;
+};
+
 struct GfxRenderingDesc
 {
     const GfxColorAttachment *pColors;
     u32 colorCount;
+    const GfxDepthAttachment *pDepth; // Null when no depth buffer is used.
 };
 
 [[nodiscard]] GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc);
@@ -193,6 +214,12 @@ void gfxWaitIdle(GfxDevice *pDevice);
 
 [[nodiscard]] GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType memoryType);
 void gfxDestroyGpuHeap(GfxGpuHeap *pHeap);
+// The copied data is visible to all later commands on the device queue.
+void gfxCopyGpuHeap(GfxCommandBuffer *pCommands, const GfxGpuHeap *pDst, u64 dstOffsetBytes,
+                    const GfxGpuHeap *pSrc, u64 srcOffsetBytes, u64 sizeBytes);
+
+[[nodiscard]] GfxRenderView *gfxCreateDepthTarget(GfxDevice *pDevice, glm::uvec2 extent);
+void gfxDestroyDepthTarget(GfxRenderView *pRenderView);
 
 void gfxBeginGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
 void gfxEndGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
@@ -209,6 +236,8 @@ void gfxResetCommandPool(GfxCommandPool *pPool);
 void gfxEndCommands(GfxCommandBuffer *pCommands);
 
 [[nodiscard]] GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWindow *pNativeWindow);
+// Submits work that does not touch the swapchain.
+[[nodiscard]] GfxResult gfxSubmit(GfxDevice *pDevice, const GfxSubmitDesc *pDesc);
 // Success with *pOutPresented == false means the work was submitted but the swapchain is out of date.
 [[nodiscard]] GfxResult gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc, bool *pOutPresented);
 
@@ -223,3 +252,5 @@ void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso);
 // rootAddress is the BDA of the pass params (0 for none).
 void gfxDraw(GfxCommandBuffer *pCommands, u64 rootAddress, u32 vertexCount,
              u32 instanceCount, u32 firstVertex, u32 firstInstance);
+// groupCount must not exceed GfxDeviceCaps::maxMeshTaskGroupCount.
+void gfxDrawMeshTasks(GfxCommandBuffer *pCommands, u64 rootAddress, u32 groupCount);

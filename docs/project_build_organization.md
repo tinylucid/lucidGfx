@@ -26,7 +26,7 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 ├── shaders/                    # .slang sources & shared .slang headers (tracked in git)
 ├── runtime/                    # Vulkan 1.4 engine (strict cpp_coding_specification, zero STL/kitchen deps)
 │   ├── CMakeLists.txt
-│   └── src/                    # gfx*, platform*, debugOverlay*, stringUtil* modules; io* (Phase 3)
+│   └── src/                    # gfx*, platform*, meshPass*, debugOverlay*, stringUtil* modules; io* (Phase 3)
 ├── kitchen/                    # Offline asset manager & modular CLI cookers
 │   ├── CMakeLists.txt
 │   ├── common/                 # Binary blob writer, depfile emitter, xxHash3/BLAKE3
@@ -73,6 +73,13 @@ CMake only builds the cookers; it never cooks assets. After building, cook the s
 ```bash
 build/all-debug/bin/shadercook --all    # Cook stale shaders once
 build/all-debug/bin/shadercook --watch  # Same, then recook whenever a shader or include is saved
+```
+
+Cook a mesh and run it. Without an argument the runtime loads `cooked/nymph.meshbin`, and it falls back to a test triangle if no mesh can be loaded:
+
+```bash
+build/all-release/bin/meshcook --input assets/objs/NYMPH.OBJ --output cooked/nymph.meshbin
+build/all-debug/bin/lucid_runtime [cooked/other.meshbin]
 ```
 
 Debug builds of `lucid_runtime` pick up recooked shaders while running. After changing `shared/gpuAbi.h`, rebuild and restart the runtime as well: its C++ structs would no longer match the reloaded shaders.

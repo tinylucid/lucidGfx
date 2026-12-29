@@ -89,6 +89,32 @@ struct GPU_ALIGN(8) GpuPassPushData
     u64 passParamsBda;
 };
 
+struct GPU_ALIGN(16) GpuFloat4
+{
+    float x;
+    float y;
+    float z;
+    float w;
+};
+
+// 48 bytes: rows of the 3x4 transform from mesh space to camera-relative world space (rotation + translation only).
+struct GPU_ALIGN(16) GpuInstanceData
+{
+    GpuFloat4 localToRelative[3];
+};
+
+// 112 bytes: root params for meshlet.slang passed via BDA pointer.
+struct GPU_ALIGN(16) GpuMeshPassParams
+{
+    u64 verticesBda;
+    u64 meshletVerticesBda;
+    u64 meshletTrianglesBda;
+    u64 meshletsBda;
+    u64 instancesBda;
+    u64 pad0;
+    GpuFloat4 relativeToClip[4]; // Matrix rows.
+};
+
 // 32 bytes: single GPU-driven debug text glyph or solid rectangle (glyphIndex == 0xFFFFFFFF).
 struct GPU_ALIGN(16) GpuDebugTextGlyph
 {
@@ -118,6 +144,8 @@ struct GPU_ALIGN(16) GpuDebugTextParams
     static_assert(sizeof(GpuMeshlet) == 32u, "GpuMeshlet must be 32 bytes.");
     static_assert(sizeof(GpuVisibleCluster) == 32u, "GpuVisibleCluster must be 32 bytes.");
     static_assert(sizeof(GpuPassPushData) == 16u, "GpuPassPushData must be 16 bytes.");
+    static_assert(sizeof(GpuInstanceData) == 48u, "GpuInstanceData must be 48 bytes.");
+    static_assert(sizeof(GpuMeshPassParams) == 112u, "GpuMeshPassParams must be 112 bytes.");
     static_assert(sizeof(GpuDebugTextGlyph) == 32u, "GpuDebugTextGlyph must be 32 bytes.");
     static_assert(sizeof(GpuDebugTextParams) == 32u, "GpuDebugTextParams must be 32 bytes.");
 #endif

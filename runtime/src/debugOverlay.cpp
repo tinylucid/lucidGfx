@@ -229,7 +229,7 @@ static GfxPso *createOverlayPso(GfxDevice *pDevice, const GfxShaderStage *pVerte
     psoDesc.fragment = *pFragmentShader;
     psoDesc.pColorTargets = &colorTarget;
     psoDesc.colorTargetCount = 1u;
-    psoDesc.depthFormat = GfxFormat::Undefined;
+    psoDesc.depthMode = GfxDepthMode::Disabled;
     psoDesc.cullMode = GfxCullMode::None;
     psoDesc.pushDataSizeBytes = static_cast<u32>(sizeof(u64));
     return gfxCreateGraphicsPso(pDevice, &psoDesc);

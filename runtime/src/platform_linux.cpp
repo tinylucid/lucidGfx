@@ -837,6 +837,23 @@ void platformMemoryFree(void *pPtr, u64 sizeBytes)
     munmap(pPtr, static_cast<usize>(pageAlignedBytes));
 }
 
+PlatformResult platformGetFileSize(const char *pPath, u64 *pOutSizeBytes)
+{
+    if ((pPath == nullptr) || (pOutSizeBytes == nullptr))
+    {
+        return PlatformResult::InvalidArgument;
+    }
+
+    struct stat fileStat{};
+    if ((stat(pPath, &fileStat) != 0) || !S_ISREG(fileStat.st_mode))
+    {
+        return PlatformResult::IoError;
+    }
+
+    *pOutSizeBytes = static_cast<u64>(fileStat.st_size);
+    return PlatformResult::Success;
+}
+
 PlatformResult platformReadEntireFile(const char *pPath, void *pDstBuffer, u64 dstCapacityBytes,
                                       u64 alignment, u8 **ppOutData, u64 *pOutSizeBytes)
 {
