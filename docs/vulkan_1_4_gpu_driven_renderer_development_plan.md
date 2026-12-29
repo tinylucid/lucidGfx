@@ -14,15 +14,15 @@
 
 * **Strict Cooker / Runtime Separation:**
 
-  * `/shared`: Zero-dependency POD headers (`asset_format.h`, `gpu_abi.h`) shared by both sides. Versioned binary headers, relative offsets only, 16-byte GPU alignment, and 4 KB alignment for streamable payloads.
+  * `/shared`: Zero-dependency POD headers (`baseTypes.h`, `gpuAbi.h`) shared by both sides. Versioned binary headers, relative offsets only, 16-byte GPU alignment, and 4 KB alignment for streamable payloads.
 
-  * `/cooker`: Offline asset pipeline inspired by [jlaumon/AssetCooker](https://github.com/jlaumon/AssetCooker) (dependency-tracked rules, headless CLI workers, and an ImGui dashboard added in Phase 2).
+  * `/kitchen`: Offline asset pipeline inspired by [jlaumon/AssetCooker](https://github.com/jlaumon/AssetCooker) (dependency-tracked rules, headless CLI workers, and an ImGui dashboard added in Phase 2).
 
   * `/runtime`: Links only against Vulkan + WSI. Zero asset parsers, zero `libslang`, zero `meshoptimizer`. Reads cooked binary blobs directly.
 
 ```
-/shared     -> asset_format.h, gpu_abi.h (C++/Slang shared structs)
-/cooker     -> meshcook, shadercook, texcook, usdcook, dashboard (Phase 2)
+/shared     -> baseTypes.h, gpuAbi.h (C++/Slang shared structs)
+/kitchen    -> meshcook, shadercook, texcook, usdcook, dashboard (Phase 2)
 /runtime    -> Vulkan 1.4 engine + non-blocking inotify shader hot-reload
 /cooked     -> Engine-ingestible .shdr, .pak, .meshbin outputs
 
@@ -30,11 +30,11 @@
 
 ## 2. Phase 1 — Bring-Up & Vertical Slice (`.obj`)
 
-**Goal:** Establish the cooker/runtime boundary, Vulkan 1.4 initialization, sub-second shader hot-reloading, and a working meshlet visibility-buffer pipeline on a single `.obj` mesh (e.g., Stanford Dragon).
+**Goal:** Establish the kitchen/runtime boundary, Vulkan 1.4 initialization, sub-second shader hot-reloading, and a working meshlet visibility-buffer pipeline on a single `.obj` mesh (e.g., Stanford Dragon).
 
 ### Cooker (Headless CLI + Build Script)
 
-* \[ \] Define `shared/asset_format.h` (`BlobHeader` with magic/version/payload size) and `shared/gpu_abi.h` (`VisibleCluster`, `InstanceData`, per-pass `Params`).
+* \[ \] Define `shared/baseTypes.h` (`AssetBlobHeader` with magic/version/payload size) and `shared/gpuAbi.h` (`GpuVisibleCluster`, `InstanceData`, per-pass `Params`).
 
 * \[ \] Build `shadercook`: invokes `slangc` with `-depfile` and `-reflection-json`, strips JSON into a tiny binary header (stage, entry point, `[numthreads]`, push size), and prepends it to the SPIR-V bytecode (`.shdr`).
 

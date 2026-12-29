@@ -4,29 +4,29 @@
 
 The repository enforces a strict, one-way boundary between offline asset preparation (**`kitchen`**) and the Vulkan 1.4 engine (**`runtime`**):
 
-* **`shared/`** is the sole contract between both sides—zero external dependencies, pure POD binary headers (`asset_format.h`) and CPU/GPU ABI structs (`gpu_abi.h`).
+* **`shared/`** is the sole contract between both sides—zero external dependencies, pure POD binary headers (`baseTypes.h`) and CPU/GPU ABI structs (`gpuAbi.h`).
 
 * **`kitchen/`** owns all asset parsing, meshlet/LOD DAG generation, texture compression, shader compilation, and archive packing.
 
 * **`runtime/`** never parses source assets (`.obj`, `.gltf`, `.png`), never links `libslang` or `meshoptimizer`, and blindly ingests cooked binary blobs from `cooked/`.
 
-* **`shaders/`** lives at the repository root as first-class source code: it includes `shared/gpu_abi.h` and is compiled offline by `kitchen/shadercook` into `cooked/shaders/*.shdr`.
+* **`shaders/`** lives at the repository root as first-class source code: it includes `shared/gpuAbi.h` and is compiled offline by `kitchen/shadercook` into `cooked/shaders/*.shdr`.
 
 ```
 /
 ├── CMakeLists.txt              # Thin root: global options, shared INTERFACE target, subdirs
 ├── CMakePresets.json           # runtime-debug, runtime-release, all-debug, all-release
 ├── docs/
-│   ├── development_plan.md
-│   ├── coding_spec.md
-│   └── project_organization.md
-├── shared/                     # Header-only ABI (strict coding_spec, zero external deps)
-│   ├── asset_format.h          # BlobHeader, magic, version, 4KB-aligned pak tables
-│   └── gpu_abi.h               # Shared C++/Slang structs (VisibleCluster, PushData, etc.)
+│   ├── vulkan_1_4_gpu_driven_renderer_development_plan.md
+│   ├── cpp_coding_specification.md
+│   └── project_build_organization.md
+├── shared/                     # Header-only ABI (strict cpp_coding_specification, zero external deps)
+│   ├── baseTypes.h             # AssetBlobHeader, magic, version, 4KB-aligned pak tables
+│   └── gpuAbi.h                # Shared C++/Slang structs (GpuVisibleCluster, GpuPassPushData, etc.)
 ├── shaders/                    # .slang sources & shared .slang headers (tracked in git)
-├── runtime/                    # Vulkan 1.4 engine (strict coding_spec, zero STL/kitchen deps)
+├── runtime/                    # Vulkan 1.4 engine (strict cpp_coding_specification, zero STL/kitchen deps)
 │   ├── CMakeLists.txt
-│   └── src/                    # gfx*, io*, win* modules
+│   └── src/                    # gfx*, platform*, debugOverlay*, stringUtil* modules; io* (Phase 3)
 ├── kitchen/                    # Offline asset manager & modular CLI cookers
 │   ├── CMakeLists.txt
 │   ├── common/                 # Binary blob writer, depfile emitter, xxHash3/BLAKE3

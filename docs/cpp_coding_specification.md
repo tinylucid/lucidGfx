@@ -1,6 +1,6 @@
 # C++ Coding Specification (`/runtime` & `/shared`)
 
-> **Scope:** This specification is strictly enforced for `/runtime` and `/shared`. `/cooker` tools follow the same spirit where practical, but may use C++ namespaces, classes, and STL at third-party library boundaries (OpenUSD, Slang, `meshoptimizer`, ImGui).
+> **Scope:** This specification is strictly enforced for `/runtime` and `/shared`. `/kitchen` tools follow the same spirit where practical, but may use C++ namespaces, classes, and STL at third-party library boundaries (OpenUSD, Slang, `meshoptimizer`, ImGui).
 > **For LLMs / Contributors:** Follow these rules strictly—especially regarding abstractions, ownership, and data layout. Do not write obvious or redundant comments. Idea is to generate code of my style, not machine generated one where everything is inlined with short unreasonable variable names (x, y, x_xx, y_yy, weird abbrevs, etc etc).
 
 ## 1. Core Philosophy & Language Subset
@@ -39,7 +39,7 @@ All types are declared with `struct`. `class` and `typedef struct` are banned.
 
    * Members have **no** `m_` prefix.
 
-   * Use for GPU ABI structs (`shared/gpu_abi.h`), binary asset headers (`shared/asset_format.h`), pass parameters, and SoA elements.
+   * Use for GPU ABI structs (`shared/gpuAbi.h`), binary asset headers (`shared/baseTypes.h`), pass parameters, and SoA elements.
 
    * Initialize with aggregate initialization (`Type x{}`) or designated initializers.
 
