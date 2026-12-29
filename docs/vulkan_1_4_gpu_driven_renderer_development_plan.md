@@ -1,0 +1,133 @@
+# Vulkan 1.4 GPU-Driven Renderer — Incremental Development Plan
+
+## 1. Core Architecture & Constraints
+
+* **Target Platform:** Linux (Mesa RADV) on AMD RX 9070 XT.
+
+* **Language & Runtime:** Minimal C++ (`-fno-exceptions -fno-rtti`, no STL, no EASTL). Link `libc` normally so RADV and WSI initialize cleanly, but avoid calling `libc` in engine code—back allocations with a single `mmap` arena and custom math/string/file helpers.
+
+* **Vulkan 1.4 Feature Set:** `VK_EXT_descriptor_heap`, `VK_EXT_shader_object`, Dynamic Rendering, Buffer Device Address (BDA), `sync2`, Mesh Shaders, and Slang (precompiled offline to SPIR-V). No raytracing, no frame graph.
+
+* **Single-Threaded Linear Loop:** Bind the global resource/sampler descriptor heap once per command buffer, push a single BDA `Params` pointer per pass, and use lightweight `vkCmdPipelineBarrier2` memory barriers.
+
+* **Strict Cooker / Runtime Separation:**
+
+  * `/shared`: Zero-dependency POD headers (`asset_format.h`, `gpu_abi.h`) shared by both sides. Versioned binary headers, relative offsets only, 16-byte GPU alignment, and 4 KB alignment for streamable payloads.
+
+  * `/cooker`: Offline asset pipeline inspired by [jlaumon/AssetCooker](https://github.com/jlaumon/AssetCooker) (dependency-tracked rules, headless CLI workers, and an ImGui dashboard added in Phase 2).
+
+  * `/runtime`: Links only against Vulkan + WSI. Zero asset parsers, zero `libslang`, zero `meshoptimizer`. Reads cooked binary blobs directly.
+
+```
+/shared     -> asset_format.h, gpu_abi.h (C++/Slang shared structs)
+/cooker     -> meshcook, shadercook, texcook, usdcook, dashboard (Phase 2)
+/runtime    -> Vulkan 1.4 engine + non-blocking inotify shader hot-reload
+/cooked     -> Engine-ingestible .shdr, .pak, .meshbin outputs
+
+```
+
+## 2. Phase 1 — Bring-Up & Vertical Slice (`.obj`)
+
+**Goal:** Establish the cooker/runtime boundary, Vulkan 1.4 initialization, sub-second shader hot-reloading, and a working meshlet visibility-buffer pipeline on a single `.obj` mesh (e.g., Stanford Dragon).
+
+### Cooker (Headless CLI + Build Script)
+
+* \[ \] Define `shared/asset_format.h` (`BlobHeader` with magic/version/payload size) and `shared/gpu_abi.h` (`VisibleCluster`, `InstanceData`, per-pass `Params`).
+
+* \[ \] Build `shadercook`: invokes `slangc` with `-depfile` and `-reflection-json`, strips JSON into a tiny binary header (stage, entry point, `[numthreads]`, push size), and prepends it to the SPIR-V bytecode (`.shdr`).
+
+* \[ \] Build `meshcook`: reads `.obj` (`fast_obj`), builds meshlets via `meshoptimizer`, and writes a flat, aligned `.meshbin` (meshlet headers, bounds, vertices, micro-indices).
+
+* \[ \] Wire a simple `Makefile` / `build.ninja` + file watcher (`entr` / `watchexec` / tiny `inotify` loop) to auto-compile `.slang` $\rightarrow$ `.shdr` via atomic temp-file `rename()`.
+
+### Runtime
+
+* \[ \] Initialize Vulkan 1.4 on RADV + WSI swapchain, single `mmap` arena, and global `VK_EXT_descriptor_heap`.
+
+* \[ \] Implement `VK_EXT_shader_object` loading from `.shdr` (use `VK_SHADER_CREATE_LINK_STAGE_BIT_EXT` for mesh + fragment stages) and a non-blocking `inotify` watcher on `cooked/shaders/` for live `VkShaderEXT` hot-swapping.
+
+* \[ \] Upload `.meshbin` into VRAM at startup via BDA; maintain `double` world positions on CPU and upload **camera-relative** `float` transforms to `InstanceData`.
+
+* \[ \] Implement single-pass Dynamic Rendering: Mesh Shader $\rightarrow$ Reverse-Z `D32_SFLOAT` depth + `RG32_UINT` Visibility Buffer (`r = visible_cluster_idx`, `g = triangle_id`).
+
+* \[ \] Add a debug `8x8` compute shading pass that reads the visibility buffer and outputs meshlet ID, triangle ID, or interpolated normal colors.
+
+* \[ \] **Phase 1b (LOD DAG Prep):** Integrate `meshoptimizer`'s `clusterlod.h` (following the DAG structure in [nvpro-samples/vk_lod_clusters](https://github.com/nvpro-samples/vk_lod_clusters), without raytracing) into `meshcook` and verify GPU-driven LOD selection on the resident `.obj` mesh.
+
+## 3. Phase 2 — Two-Pass HZB, Compute Forward+, & Textures (glTF Bistro)
+
+**Goal:** Validate occlusion culling, material shading, texture cooking/streaming, and scale the cooker into a proper `AssetCooker`-style tool using the glTF Bistro scene.
+
+### Cooker Upgrades
+
+* \[ \] Add `cgltf` ingestion to `meshcook` (preserving instancing and material IDs) plus a final pack step emitting 4 KB-aligned `geometry.pak`.
+
+* \[ \] Add `texcook` CLI (BC7/BC5/BC4 encoding + mip chain generation) packing into a separate `textures.pak` so texture edits never repack geometry.
+
+* \[ \] Build the Linux ImGui cooker dashboard inspired by [jlaumon/AssetCooker](https://github.com/jlaumon/AssetCooker): `inotify` live watching, fast startup scan (`getdents64` + `statx` + xxHash3/BLAKE3 cache), and rule-based dispatch of `meshcook`, `texcook`, and `shadercook`.
+
+### Runtime Upgrades
+
+* \[ \] **Two-Pass Reverse-Z HZB Culling:**
+
+  1. Pass 1 (Compute): LOD traverse + frustum/prev-HZB cull $\rightarrow$ `draw_list_p1` & `retest_list`.
+
+  2. Pass 2 (Mesh + Frag): Clear depth (`0.0`) & vis buffer (`0xFFFFFFFF`), `vkCmdDrawMeshTasksIndirectCountEXT` on `draw_list_p1`.
+
+  3. Pass 3 (Compute): Build Phase-1 min-pyramid HZB (handle non-PoT dimensions conservatively; use `VK_SAMPLER_REDUCTION_MODE_MIN`).
+
+  4. Pass 4 (Compute): Retest `retest_list` against Phase-1 HZB $\rightarrow$ `draw_list_p2`.
+
+  5. Pass 5 (Mesh + Frag): `LOAD_OP_LOAD` depth/vis buffer, draw `draw_list_p2` (no shader rebind).
+
+  6. Pass 6 (Compute): Rebuild final HZB from complete depth for next frame's Phase 1.
+
+* \[ \] **Compute Forward+ Shading:**
+
+  * Implement analytic perspective-correct barycentrics and screen-space UV partial derivatives (`du/dx`, `du/dy`, `dv/dx`, `dv/dy`) in the compute shader, feeding `SampleGrad()` via descriptor heap indices.
+
+  * Start with a flat BDA light loop, then add a `16x16` compute tile light-culling pass (LDS min/max depth reduction from finished depth buffer).
+
+* \[ \] **Discrete Texture Mip Streaming:**
+
+  * Keep mip tails ($\le 128\times128$) resident.
+
+  * Track demand via `InterlockedMin(tex_requested_mip[tex_id], target_mip)` (subgroup-reduced) in the shading pass.
+
+  * Stream higher mips asynchronously and swap descriptors in-place via `vkWriteResourceDescriptorsEXT`.
+
+## 4. Phase 3 — Runtime Streaming Pipeline
+
+**Goal:** Implement high performant geometry streaming akin to **No-RT [vk_lod_clusters](https://github.com/nvpro-samples/vk_lod_clusters "null")** leveraging mesh shading pipeline
+
+* \[ \] **Zero-Stall Linux I/O (`io_uring` + `VK_EXT_external_memory_host`):**
+
+  * At startup: `mmap` and upload Header, LOD DAG, Instances, and Root Cluster Groups to VRAM, then `munmap`.
+
+  * Allocate a 4 KB-aligned **anonymous** host ring buffer (`mmap(MAP_PRIVATE | MAP_ANONYMOUS)`), import it via `VK_EXT_external_memory_host` (avoiding file-backed `mmap` which `amdgpu` `USERPTR` rejects), and register it with `io_uring` (`IORING_REGISTER_BUFFERS`).
+
+  * Issue non-blocking `O_DIRECT` reads from `geometry.pak` into the ring buffer and DMA-copy completed reads (`vkCmdCopyBuffer`) into a fixed-size VRAM geometry slab allocator.
+
+* \[ \] **GPU Residency & Eviction (No-RT [vk_lod_clusters](https://github.com/nvpro-samples/vk_lod_clusters) Loop):**
+
+  * Maintain `group_bda[num_groups]` and `group_last_used_frame[num_groups]` in VRAM.
+
+  * During traversal: if a child group has `group_bda == 0`, render the resident parent fallback (watertight) and append `child_group_id` to a deduplicated GPU Request Buffer.
+
+  * On CPU (1–2 frames behind): read back requests, allocate VRAM slabs, queue `io_uring` reads, and patch `group_bda` after DMA completion.
+
+  * **Strict DAG Invariant:** Load coarse-to-fine; evict fine-to-coarse only when `resident_children_count == 0` and `last_used_frame` is stale.
+
+## 5. Phase 4 — Object-Space Shading (OSS) Experimentation
+
+**Goal:** Swap out screen-space compute shading without touching Passes 1–6 (culling, streaming, and visibility rasterization remain intact).
+
+* \[ \] Replace the single screen-space shading dispatch with a 3-pass compute pipeline:
+
+  1. **Mark Pass:** Read `RG32_UINT` visibility buffer, map `(instance_id, local_cluster_idx, bary)` to a per-cluster patch/grid ID (no UV unwrapping required in cooker), and append uncached/dirty patches to a GPU request buffer.
+
+  2. **Shade Pass:** Dispatch compute over visible dirty patches using the Forward+ light list and write results into a pooled VRAM shading atlas.
+
+  3. **Resolve Pass:** Screen-space compute reads `vis_buffer` and fetches cached radiance from the shading atlas.
+
+* \[ \] *(Optional RDNA 4 Optimization)*: Add a compute software rasterizer (64-bit atomics) for sub-pixel clusters to eliminate hardware 2×2 quad overshading on dense Caldera geometry, and upgrade the HZB builder to AMD Single Pass Downsampler (SPD).

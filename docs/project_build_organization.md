@@ -1,0 +1,127 @@
+# Project Organization & Build System
+
+## 1. Architectural Boundary
+
+The repository enforces a strict, one-way boundary between offline asset preparation (**`kitchen`**) and the Vulkan 1.4 engine (**`runtime`**):
+
+* **`shared/`** is the sole contract between both sides—zero external dependencies, pure POD binary headers (`asset_format.h`) and CPU/GPU ABI structs (`gpu_abi.h`).
+
+* **`kitchen/`** owns all asset parsing, meshlet/LOD DAG generation, texture compression, shader compilation, and archive packing.
+
+* **`runtime/`** never parses source assets (`.obj`, `.gltf`, `.png`), never links `libslang` or `meshoptimizer`, and blindly ingests cooked binary blobs from `cooked/`.
+
+* **`shaders/`** lives at the repository root as first-class source code: it includes `shared/gpu_abi.h` and is compiled offline by `kitchen/shadercook` into `cooked/shaders/*.shdr`.
+
+```
+/
+├── CMakeLists.txt              # Thin root: global options, shared INTERFACE target, subdirs
+├── CMakePresets.json           # runtime-debug, runtime-release, all-debug, all-release
+├── docs/
+│   ├── development_plan.md
+│   ├── coding_spec.md
+│   └── project_organization.md
+├── shared/                     # Header-only ABI (strict coding_spec, zero external deps)
+│   ├── asset_format.h          # BlobHeader, magic, version, 4KB-aligned pak tables
+│   └── gpu_abi.h               # Shared C++/Slang structs (VisibleCluster, PushData, etc.)
+├── shaders/                    # .slang sources & shared .slang headers (tracked in git)
+├── runtime/                    # Vulkan 1.4 engine (strict coding_spec, zero STL/kitchen deps)
+│   ├── CMakeLists.txt
+│   └── src/                    # gfx*, io*, win* modules
+├── kitchen/                    # Offline asset manager & modular CLI cookers
+│   ├── CMakeLists.txt
+│   ├── common/                 # Binary blob writer, depfile emitter, xxHash3/BLAKE3
+│   ├── shadercook/             # CLI: wraps slangc + reflection JSON -> .shdr
+│   ├── meshcook/               # CLI: OBJ/glTF + meshoptimizer (clusterlod.h) -> .meshbin/.clod
+│   ├── texcook/                # CLI (Phase 2): images -> BC7/BC5/BC4 mip blobs
+│   ├── pakcook/                # CLI (Phase 2/3): stitches blobs -> 4KB-aligned .pak
+│   └── dashboard/              # GUI + watcher (Phase 2): AssetCooker-style ImGui runner
+├── third_party/
+│   ├── runtime/                # Submodules: volk, glm
+│   └── kitchen/                # Submodules: meshoptimizer, fast_obj, cgltf, imgui, bc7enc_rdo
+├── assets/                     # Raw source assets: OBJ, glTF Bistro, etc. (gitignored)
+├── intermediate/               # Per-asset cooked outputs: .clod, .texbin (gitignored)
+└── cooked/                     # Final runtime-ingestible .shdr and .pak files (gitignored)
+
+
+```
+
+## 2. Build System: Unified `CMake + Ninja`
+
+A single thin `CMake` configuration generating `Ninja` build files governs the entire repository.
+
+* **Why unified:** One `build.ninja` graph, automatic header dependency tracking when `shared/` structs change (preventing silent ABI drift between `kitchen` and `runtime`), and a single `compile_commands.json` for `clangd` and IDE tooling.
+
+* **Target-level firewall:** `runtime/CMakeLists.txt` links only `shared`, `third_party/runtime/` (`volk`, `glm`), Linux WSI (`wayland-client` or `xcb`), and system `libc` (as a driver/tool runtime dependency). It has no visibility into `kitchen/` or `third_party/kitchen/`.
+
+* **Compiler flags (`runtime` & `shared`):** C++20, `-fno-exceptions -fno-rtti`, strict warnings (`-Wall -Wextra -Wpedantic`).
+
+* **Compiler flags (`kitchen`):** C++20; exceptions/RTTI/STL are permitted where required by third-party libraries (e.g., ImGui, `meshoptimizer`).
+
+### Build Options & `CMakePresets.json`
+
+| Preset | Options | Purpose | 
+| ----- | ----- | ----- | 
+| `runtime-debug` | `BUILD_KITCHEN=OFF`, `-O0 -g` | Fast day-to-day engine iteration, validation layers, RenderDoc/RGP. | 
+| `runtime-release` | `BUILD_KITCHEN=OFF`, `-O3` | Profiling GPU/CPU runtime performance. | 
+| `all-debug` | `BUILD_KITCHEN=ON`, `-O0 -g` | Developing `runtime` + `kitchen` CLIs/dashboard together. | 
+| `all-release` | `BUILD_KITCHEN=ON`, `-O3` | Fast offline cooking (meshlet/LOD/BC7 builds benefit heavily from `-O3`). | 
+
+Typical workflow: configure once (`cmake --preset all-debug`) and run `ninja -C build/all-debug` for sub-second incremental rebuilds.
+
+## 3. Dependency Management
+
+Dependencies are split into **small vendored git submodules** and **heavy system/prebuilt installs**:
+
+### Vendored Git Submodules (`third_party/`)
+
+Kept in-tree for reproducible offline builds and pinned versions:
+
+* **`third_party/runtime/`:**
+
+  * `volk` (Vulkan 1.4 meta-loader; never hard-link `libvulkan`)
+
+  * `glm` (header-only math library matching Slang/GPU conventions)
+
+* **`third_party/kitchen/`:**
+
+  * `meshoptimizer` (meshlets + `clusterlod.h` DAG construction)
+
+  * `fast_obj` (Phase 1 `.obj` ingestion)
+
+  * `cgltf` (Phase 2 glTF Bistro ingestion)
+
+  * `imgui` (Phase 2 `kitchen/dashboard` UI)
+
+  * `bc7enc_rdo` or equivalent (Phase 2 BC7/BC5/BC4 texture compression)
+
+### System / Prebuilt Installs (Not Vendored)
+
+Located via `PATH` or environment variables (`VULKAN_SDK`):
+
+* **Vulkan SDK & Headers:** Vulkan 1.4 headers + Khronos validation layers (Mesa RADV provides the ICD on RX 9070 XT).
+
+* **`slangc`:** Prebuilt Slang compiler invoked as an external CLI process by `kitchen/shadercook` (never linked into `runtime`).
+
+* **Linux System Libraries:** Wayland (`wayland-client`) or XCB for WSI, and `liburing` (or direct `io_uring` syscalls) for Phase 3 streaming.
+
+## 4. `kitchen` Pipeline & Data Flow
+
+`kitchen` is structured as small, composable CLI executables so each stage can be run standalone in Phase 1 (via `Makefile`/watcher) and orchestrated by the `AssetCooker`-inspired ImGui `dashboard` in Phase 2+:
+
+1. **Shaders (`shadercook`):**
+   `shaders/*.slang` $\rightarrow$ invokes `slangc -depfile -reflection-json` $\rightarrow$ strips JSON into a fixed binary metadata header + SPIR-V $\rightarrow$ atomic `rename()` to `cooked/shaders/*.shdr`.
+
+2. **Geometry (`meshcook`** $\rightarrow$ **`pakcook`):**
+
+   * Per-asset cook: `assets/*.{obj,gltf}` $\rightarrow$ `intermediate/*.clod` (only re-runs when the source asset changes).
+
+   * Archive pack: `pakcook` concatenates `intermediate/*.clod` into a 4 KB-aligned `cooked/geometry.pak` with the global Group Table and LOD DAG header.
+
+3. **Textures (`texcook`** $\rightarrow$ **`pakcook`):**
+
+   * Per-asset cook: source images $\rightarrow$ `intermediate/*.texbin` (BCn mip chains).
+
+   * Archive pack: `pakcook` packs into a separate 4 KB-aligned `cooked/textures.pak` so texture edits never trigger a geometry repack.
+
+4. **Runtime Consumption:**
+   `runtime` watches `cooked/shaders/` via non-blocking `inotify` for live `VkShaderEXT` hot-swapping, loads small archive headers/root LODs at startup, and streams 4 KB-aligned payloads from `cooked/*.pak` via `io_uring` (`O_DIRECT`, registered fixed buffers/files).

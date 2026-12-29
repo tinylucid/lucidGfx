@@ -1,0 +1,138 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+
+// --- General types ---------------------------------------------------------------------------------------------------
+
+typedef int8_t  i8;
+typedef int16_t i16;
+typedef int32_t i32;
+typedef int64_t i64;
+
+typedef uint8_t  u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+typedef float  f32;
+typedef double f64;
+
+typedef size_t    usize;
+typedef ptrdiff_t isize;
+typedef uintptr_t uptr;
+
+#define DISALLOW_COPY_AND_MOVE(T) \
+    T(const T&) = delete; \
+    T& operator=(const T&) = delete; \
+    T(T&&) = delete; \
+    T& operator=(T&&) = delete
+
+#define ARRAY_COUNT(arr) (sizeof(arr) / sizeof((arr)[0]))
+
+constexpr u32 alignUp32(u32 value, u32 alignment)
+{
+    return (value + (alignment - 1u)) & ~(alignment - 1u);
+}
+
+constexpr u64 alignUp64(u64 value, u64 alignment)
+{
+    return (value + (alignment - 1ull)) & ~(alignment - 1ull);
+}
+
+
+// --- Asset types -----------------------------------------------------------------------------------------------------
+
+constexpr u32 AssetMagicShdr = 0x52444853u; // 'SHDR'
+constexpr u32 AssetMagicMesh = 0x4853454Du; // 'MESH'
+
+constexpr u32 AssetFormatVersionShdr = 1u;
+constexpr u32 AssetFormatVersionMesh = 1u;
+
+constexpr u32 AssetDiskAlignmentBytes = 4096u;
+constexpr u32 AssetEntryPointMaxBytes = 64u;
+
+enum class AssetShaderStage : u32
+{
+    Compute = 0u,
+    Task = 1u,
+    Mesh = 2u,
+    Fragment = 3u,
+    Count = 4u
+};
+
+struct alignas(16) AssetBlobHeader
+{
+    u64 payloadSizeBytes;
+    u64 payloadOffsetBytes;
+    u32 magic;
+    u32 version;
+    u32 headerSizeBytes;
+    u32 flags;
+};
+
+static_assert(sizeof(AssetBlobHeader) == 32u, "AssetBlobHeader must be 32 bytes.");
+
+struct alignas(16) AssetShaderHeader
+{
+    AssetBlobHeader blob;
+    u32 stage;
+    u32 pushDataSizeBytes;
+    u32 workgroupSizeX;
+    u32 workgroupSizeY;
+    u32 workgroupSizeZ;
+    u32 spvSizeBytes;
+    u32 spvOffsetBytes;
+    u32 reserved;
+    char entryPoint[AssetEntryPointMaxBytes];
+};
+
+static_assert(sizeof(AssetShaderHeader) == 128u, "AssetShaderHeader must be 128 bytes.");
+
+struct alignas(16) AssetMeshHeader
+{
+    AssetBlobHeader blob;
+    u64 verticesOffsetBytes;
+    u64 meshletVerticesOffsetBytes;
+    u64 meshletTrianglesOffsetBytes;
+    u64 meshletsOffsetBytes;
+    u32 vertexCount;
+    u32 meshletVertexCount;
+    u32 meshletTriangleByteCount;
+    u32 meshletCount;
+    float boundsCenter[3];
+    float boundsRadius;
+};
+
+static_assert(sizeof(AssetMeshHeader) == 96u, "AssetMeshHeader must be 96 bytes.");
+
+inline bool assetValidateBlobHeader(const AssetBlobHeader *pHeader, u32 expectedMagic, u32 expectedVersion,
+                                    u32 expectedHeaderSize, u64 totalFileBytes)
+{
+    if (pHeader == nullptr)
+    {
+        return false;
+    }
+
+    if (pHeader->magic != expectedMagic)
+    {
+        return false;
+    }
+
+    if (pHeader->version != expectedVersion)
+    {
+        return false;
+    }
+
+    if (pHeader->headerSizeBytes != expectedHeaderSize)
+    {
+        return false;
+    }
+
+    const bool payloadFits = (pHeader->payloadOffsetBytes >= expectedHeaderSize) &&
+                             (pHeader->payloadOffsetBytes <= totalFileBytes) &&
+                             (pHeader->payloadSizeBytes   <= (totalFileBytes - pHeader->payloadOffsetBytes));
+
+    return payloadFits;
+}

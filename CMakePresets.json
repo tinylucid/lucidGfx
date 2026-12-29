@@ -1,0 +1,73 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 25,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "base",
+            "hidden": true,
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+            }
+        },
+        {
+            "name": "runtime-debug",
+            "displayName": "Runtime Only (Debug)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "BUILD_KITCHEN": "OFF"
+            }
+        },
+        {
+            "name": "runtime-release",
+            "displayName": "Runtime Only (Release)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "BUILD_KITCHEN": "OFF"
+            }
+        },
+        {
+            "name": "all-debug",
+            "displayName": "Runtime + Kitchen (Debug)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "BUILD_KITCHEN": "ON"
+            }
+        },
+        {
+            "name": "all-release",
+            "displayName": "Runtime + Kitchen (Release)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "BUILD_KITCHEN": "ON"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "runtime-debug",
+            "configurePreset": "runtime-debug"
+        },
+        {
+            "name": "runtime-release",
+            "configurePreset": "runtime-release"
+        },
+        {
+            "name": "all-debug",
+            "configurePreset": "all-debug"
+        },
+        {
+            "name": "all-release",
+            "configurePreset": "all-release"
+        }
+    ]
+}

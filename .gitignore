@@ -1,0 +1,5 @@
+build/
+assets/
+intermediate/
+cooked/
+compile_commands.json
