@@ -1,75 +1,128 @@
 #include "runtime/src/meshPass.h"
 #include "shared/gpuAbi.h"
 
+#include <glm/common.hpp>
+#include <glm/geometric.hpp>
+#include <glm/matrix.hpp>
+
+
+static constexpr GfxFormat VisibilityFormat = GfxFormat::Rg32Uint;
+static constexpr GfxFormat ColorFormat = GfxFormat::Rgba16Float;
 
 struct FrameConstants
 {
     GpuMeshPassParams params;
-    GpuInstanceData instance;
+    GpuClusterDrawArgs drawArgs;
+    GpuInstanceData instances[MeshPassMaxInstances];
+    GpuClusterCullParams cullParams[MeshPassMaxInstances];
 };
 
-static GfxPso *createMeshPso(GfxDevice *pDevice, const GfxShaderStage *pMeshShader,
-                             const GfxShaderStage *pFragmentShader, GfxFormat colorFormat);
-static bool loadMesh(GfxDevice *pDevice, const char *pMeshPath, MeshPassMesh *pOutMesh);
+static bool createPsos(GfxDevice *pDevice, const MeshPassShaders &shaders, MeshPassPsos *pOutPsos);
+static void destroyPsos(MeshPassPsos *pPsos);
+static bool loadMesh(GfxDevice *pDevice, const char *pMeshPath, MeshPassMesh *pOutMesh, GpuMeshData *pOutMeshData);
 static bool validateMeshHeader(const AssetMeshHeader &header, u64 fileSizeBytes);
 static bool isSectionValid(const AssetBlobHeader &blob, u64 offsetBytes, u64 count, u64 strideBytes);
 static bool uploadPayload(GfxDevice *pDevice, const GfxGpuHeap *pStagingHeap, const AssetBlobHeader &blob,
                           GfxGpuHeap *pOutHeap);
-static FrameConstants buildConstants(const MeshPassMesh &mesh, const MeshPassInstance &instance,
-                                     const MeshPassDrawDesc &desc, u64 constantsAddress);
+static void destroyTargets(MeshPass *pPass);
+static u32 writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc);
+static void writeViewParams(const MeshPass &pass, const MeshPassDrawDesc &desc, GpuMeshPassParams *pOutParams);
+static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassInstance &instance,
+                                     const glm::dvec3 &cameraPosition);
+static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc &desc,
+                         u32 instanceCount);
+static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, GfxLoadOp loadOp);
+static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
 static const AssetMeshHeader *asMeshHeader(const u8 *pBytes);
 static FrameConstants *asFrameConstants(u8 *pBytes);
-static GpuFloat4 getMatrixRow(const glm::mat4 &matrix, u32 row);
+static GpuMeshData *asMeshData(u8 *pBytes);
+static GpuFloat4 toGpuFloat4(const glm::vec4 &value);
 
-bool meshPassCreate(GfxDevice *pDevice,
-                    const GfxShaderStage *pMeshShader,
-                    const GfxShaderStage *pFragmentShader,
-                    GfxFormat colorFormat,
-                    MeshPass *pOutPass)
+bool meshPassCreate(GfxDevice *pDevice, const MeshPassShaders *pShaders, MeshPass *pOutPass)
 {
-    if ((pDevice == nullptr) || (pMeshShader == nullptr) || (pFragmentShader == nullptr) || (pOutPass == nullptr))
+    if ((pDevice == nullptr) || (pShaders == nullptr) || (pOutPass == nullptr))
     {
         return false;
     }
 
     pOutPass->pDevice = pDevice;
-    pOutPass->pPso = createMeshPso(pDevice, pMeshShader, pFragmentShader, colorFormat);
-    if (pOutPass->pPso == nullptr)
+    bool ok = createPsos(pDevice, *pShaders, &pOutPass->psos);
+
+    pOutPass->meshDataHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuMeshData) * MeshPassMaxMeshes,
+                                              GfxMemoryType::CpuVisible);
+    pOutPass->visibleClusterHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuVisibleCluster) * MeshPassMaxVisibleClusters,
+                                                    GfxMemoryType::GpuOnly);
+    ok = ok && (pOutPass->meshDataHeap.pCpu != nullptr) && (pOutPass->visibleClusterHeap.gpuAddress != 0u);
+    for (u32 i = 0u; i < MeshPassFrameSlots; i += 1u)
+    {
+        pOutPass->frameHeaps[i] = gfxCreateGpuHeap(pDevice, sizeof(FrameConstants), GfxMemoryType::CpuVisible);
+        ok = ok && (pOutPass->frameHeaps[i].pCpu != nullptr);
+    }
+
+    if (!ok)
     {
         meshPassDestroy(pOutPass);
+    }
+    return ok;
+}
+
+static bool createPsos(GfxDevice *pDevice, const MeshPassShaders &shaders, MeshPassPsos *pOutPsos)
+{
+    GfxColorTargetDesc visibilityTarget{};
+    visibilityTarget.format = VisibilityFormat;
+    visibilityTarget.writeMask = 0x0Fu;
+
+    GfxGraphicsPsoDesc visibilityDesc{};
+    visibilityDesc.mesh = shaders.visibilityMesh;
+    visibilityDesc.fragment = shaders.visibilityFragment;
+    visibilityDesc.pColorTargets = &visibilityTarget;
+    visibilityDesc.colorTargetCount = 1u;
+    visibilityDesc.depthMode = GfxDepthMode::ReadWrite;
+    visibilityDesc.cullMode = GfxCullMode::Clockwise;
+
+    MeshPassPsos psos{};
+    psos.pClusterCull = gfxCreateComputePso(pDevice, &shaders.clusterCull);
+    psos.pVisibility = gfxCreateGraphicsPso(pDevice, &visibilityDesc);
+    psos.pShade = gfxCreateComputePso(pDevice, &shaders.visibilityShade);
+    if ((psos.pClusterCull == nullptr) || (psos.pVisibility == nullptr) || (psos.pShade == nullptr))
+    {
+        destroyPsos(&psos);
         return false;
     }
 
-    for (u32 i = 0u; i < MeshPassFrameSlots; i += 1u)
-    {
-        pOutPass->frameHeaps[i] = gfxCreateGpuHeap(pDevice, sizeof(FrameConstants) * MeshPassMaxInstances,
-                                                   GfxMemoryType::CpuVisible);
-        if (pOutPass->frameHeaps[i].pCpu == nullptr)
-        {
-            meshPassDestroy(pOutPass);
-            return false;
-        }
-    }
-
+    *pOutPsos = psos;
     return true;
 }
 
-static GfxPso *createMeshPso(GfxDevice *pDevice, const GfxShaderStage *pMeshShader,
-                             const GfxShaderStage *pFragmentShader, GfxFormat colorFormat)
+static void destroyPsos(MeshPassPsos *pPsos)
 {
-    GfxColorTargetDesc colorTarget{};
-    colorTarget.format = colorFormat;
-    colorTarget.writeMask = 0x0Fu;
+    gfxDestroyPso(pPsos->pClusterCull);
+    gfxDestroyPso(pPsos->pVisibility);
+    gfxDestroyPso(pPsos->pShade);
+    *pPsos = MeshPassPsos{};
+}
 
-    GfxGraphicsPsoDesc psoDesc{};
-    psoDesc.mesh = *pMeshShader;
-    psoDesc.fragment = *pFragmentShader;
-    psoDesc.pColorTargets = &colorTarget;
-    psoDesc.colorTargetCount = 1u;
-    psoDesc.depthMode = GfxDepthMode::ReadWrite;
-    psoDesc.cullMode = GfxCullMode::Clockwise;
-    psoDesc.pushDataSizeBytes = static_cast<u32>(sizeof(u64));
-    return gfxCreateGraphicsPso(pDevice, &psoDesc);
+void meshPassDestroy(MeshPass *pPass)
+{
+    if (pPass == nullptr)
+    {
+        return;
+    }
+
+    destroyTargets(pPass);
+    for (u32 i = 0u; i < pPass->meshCount; i += 1u)
+    {
+        gfxDestroyGpuHeap(&pPass->meshes[i].geometryHeap);
+    }
+    pPass->meshCount = 0u;
+    for (u32 i = 0u; i < MeshPassFrameSlots; i += 1u)
+    {
+        gfxDestroyGpuHeap(&pPass->frameHeaps[i]);
+    }
+    gfxDestroyGpuHeap(&pPass->visibleClusterHeap);
+    gfxDestroyGpuHeap(&pPass->meshDataHeap);
+    destroyPsos(&pPass->psos);
+    pPass->pDevice = nullptr;
 }
 
 bool meshPassAddMesh(MeshPass *pPass, const char *pMeshPath)
@@ -85,18 +138,21 @@ bool meshPassAddMesh(MeshPass *pPass, const char *pMeshPath)
     }
 
     MeshPassMesh mesh{};
-    if (!loadMesh(pPass->pDevice, pMeshPath, &mesh))
+    GpuMeshData meshData{};
+    if (!loadMesh(pPass->pDevice, pMeshPath, &mesh, &meshData))
     {
         gfxDestroyGpuHeap(&mesh.geometryHeap);
         return false;
     }
 
+    asMeshData(pPass->meshDataHeap.pCpu)[pPass->meshCount] = meshData;
+    mesh.meshDataAddress = pPass->meshDataHeap.gpuAddress + (pPass->meshCount * sizeof(GpuMeshData));
     pPass->meshes[pPass->meshCount] = mesh;
     pPass->meshCount += 1u;
     return true;
 }
 
-static bool loadMesh(GfxDevice *pDevice, const char *pMeshPath, MeshPassMesh *pOutMesh)
+static bool loadMesh(GfxDevice *pDevice, const char *pMeshPath, MeshPassMesh *pOutMesh, GpuMeshData *pOutMeshData)
 {
     u64 fileSizeBytes = 0u;
     if ((platformGetFileSize(pMeshPath, &fileSizeBytes) != PlatformResult::Success) ||
@@ -126,9 +182,9 @@ static bool loadMesh(GfxDevice *pDevice, const char *pMeshPath, MeshPassMesh *pO
         {
             platformLogError("Invalid or outdated .meshbin; recook it with meshcook.");
         }
-        else if (header.meshletCount > gfxGetDeviceCaps(pDevice)->maxMeshTaskGroupCount)
+        else if (header.meshletCount > MeshPassMaxVisibleClusters)
         {
-            platformLogError("The mesh has more meshlets than one draw supports.");
+            platformLogError("The mesh has more meshlets than the visible cluster list can hold.");
             ok = false;
         }
         else
@@ -140,10 +196,10 @@ static bool loadMesh(GfxDevice *pDevice, const char *pMeshPath, MeshPassMesh *pO
         {
             // File offsets become addresses by rebasing them from the payload start to the heap start.
             const u64 baseAddress = pOutMesh->geometryHeap.gpuAddress - header.blob.payloadOffsetBytes;
-            pOutMesh->verticesAddress = baseAddress + header.verticesOffsetBytes;
-            pOutMesh->meshletVerticesAddress = baseAddress + header.meshletVerticesOffsetBytes;
-            pOutMesh->meshletTrianglesAddress = baseAddress + header.meshletTrianglesOffsetBytes;
-            pOutMesh->meshletsAddress = baseAddress + header.meshletsOffsetBytes;
+            pOutMeshData->verticesBda = baseAddress + header.verticesOffsetBytes;
+            pOutMeshData->meshletVerticesBda = baseAddress + header.meshletVerticesOffsetBytes;
+            pOutMeshData->meshletTrianglesBda = baseAddress + header.meshletTrianglesOffsetBytes;
+            pOutMeshData->meshletsBda = baseAddress + header.meshletsOffsetBytes;
             pOutMesh->meshletCount = header.meshletCount;
             pOutMesh->boundsCenter = glm::vec3(header.boundsCenter[0], header.boundsCenter[1], header.boundsCenter[2]);
             pOutMesh->boundsRadius = header.boundsRadius;
@@ -215,98 +271,248 @@ static bool uploadPayload(GfxDevice *pDevice, const GfxGpuHeap *pStagingHeap, co
     return ok;
 }
 
-bool meshPassSetShaders(MeshPass *pPass,
-                        const GfxShaderStage *pMeshShader,
-                        const GfxShaderStage *pFragmentShader,
-                        GfxFormat colorFormat)
+bool meshPassSetShaders(MeshPass *pPass, const MeshPassShaders *pShaders)
 {
-    if ((pPass == nullptr) || (pMeshShader == nullptr) || (pFragmentShader == nullptr))
+    if ((pPass == nullptr) || (pShaders == nullptr))
     {
         return false;
     }
 
-    GfxPso *pNewPso = createMeshPso(pPass->pDevice, pMeshShader, pFragmentShader, colorFormat);
-    if (pNewPso == nullptr)
+    MeshPassPsos newPsos{};
+    if (!createPsos(pPass->pDevice, *pShaders, &newPsos))
     {
         return false;
     }
 
-    gfxDestroyPso(pPass->pPso);
-    pPass->pPso = pNewPso;
+    destroyPsos(&pPass->psos);
+    pPass->psos = newPsos;
     return true;
 }
 
-void meshPassDestroy(MeshPass *pPass)
+bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent)
 {
-    if (pPass == nullptr)
+    if ((pPass == nullptr) || (pCommands == nullptr))
     {
-        return;
+        return false;
     }
 
-    for (u32 i = 0u; i < MeshPassFrameSlots; i += 1u)
+    destroyTargets(pPass);
+
+    GfxTextureDesc visibilityDesc{};
+    visibilityDesc.format = VisibilityFormat;
+    visibilityDesc.extent = extent;
+    visibilityDesc.usage = GfxTextureUsageColorTarget | GfxTextureUsageSampled;
+    pPass->pVisibilityTarget = gfxCreateTexture(pPass->pDevice, pCommands, &visibilityDesc);
+
+    // Sampled so that the depth pyramid for occlusion culling can be built from it.
+    GfxTextureDesc depthDesc{};
+    depthDesc.format = GfxFormat::D32Float;
+    depthDesc.extent = extent;
+    depthDesc.usage = GfxTextureUsageDepthTarget | GfxTextureUsageSampled;
+    pPass->pDepthTarget = gfxCreateTexture(pPass->pDevice, pCommands, &depthDesc);
+
+    GfxTextureDesc colorDesc{};
+    colorDesc.format = ColorFormat;
+    colorDesc.extent = extent;
+    colorDesc.usage = GfxTextureUsageStorage | GfxTextureUsageBlitSource;
+    pPass->pColorTarget = gfxCreateTexture(pPass->pDevice, pCommands, &colorDesc);
+
+    if ((pPass->pVisibilityTarget == nullptr) || (pPass->pDepthTarget == nullptr) || (pPass->pColorTarget == nullptr))
     {
-        gfxDestroyGpuHeap(&pPass->frameHeaps[i]);
+        platformLogError("Failed to create the mesh pass render targets.");
+        destroyTargets(pPass);
+        return false;
     }
-    for (u32 i = 0u; i < pPass->meshCount; i += 1u)
-    {
-        gfxDestroyGpuHeap(&pPass->meshes[i].geometryHeap);
-    }
-    gfxDestroyPso(pPass->pPso);
-    pPass->pPso = nullptr;
-    pPass->pDevice = nullptr;
-    pPass->meshCount = 0u;
+    pPass->targetExtent = extent;
+    return true;
 }
 
-void meshPassDraw(MeshPass *pPass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc *pDesc)
+static void destroyTargets(MeshPass *pPass)
 {
-    if ((pPass == nullptr) || (pCommands == nullptr) || (pDesc == nullptr) || (pPass->pPso == nullptr) ||
+    gfxDestroyTexture(pPass->pVisibilityTarget);
+    gfxDestroyTexture(pPass->pDepthTarget);
+    gfxDestroyTexture(pPass->pColorTarget);
+    pPass->pVisibilityTarget = nullptr;
+    pPass->pDepthTarget = nullptr;
+    pPass->pColorTarget = nullptr;
+    pPass->targetExtent = glm::uvec2(0u);
+}
+
+const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc *pDesc)
+{
+    if ((pPass == nullptr) || (pCommands == nullptr) || (pDesc == nullptr) || (pPass->pColorTarget == nullptr) ||
         (pDesc->frameSlot >= MeshPassFrameSlots) || (pDesc->instanceCount > MeshPassMaxInstances))
     {
-        return;
+        return nullptr;
     }
 
-    const GfxGpuHeap *pFrameHeap = &pPass->frameHeaps[pDesc->frameSlot];
-    FrameConstants *pConstants = asFrameConstants(pFrameHeap->pCpu);
+    const u32 instanceCount = writeFrameConstants(pPass, *pDesc);
+    cullClusters(*pPass, pCommands, *pDesc, instanceCount);
+    gfxBarrier(pCommands, GfxStageCompute, GfxStageIndirect | GfxStageGeometry | GfxStageCompute);
+    drawVisibility(*pPass, pCommands, pDesc->frameSlot, GfxLoadOp::Clear);
+    gfxBarrier(pCommands, GfxStageRaster, GfxStageCompute);
+    shadeVisibility(*pPass, pCommands, pDesc->frameSlot);
+    gfxBarrier(pCommands, GfxStageCompute, GfxStageBlit | GfxStageHost);
+    return pPass->pColorTarget;
+}
 
-    gfxBindPso(pCommands, pPass->pPso);
-    for (u32 i = 0u; i < pDesc->instanceCount; i += 1u)
+// Returns the number of instances written.
+static u32 writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc)
+{
+    const GfxGpuHeap &frameHeap = pPass->frameHeaps[desc.frameSlot];
+    FrameConstants *pConstants = asFrameConstants(frameHeap.pCpu);
+
+    u32 instanceCount = 0u;
+    u32 clusterCount = 0u;
+    for (u32 i = 0u; i < desc.instanceCount; i += 1u)
     {
-        const MeshPassInstance &instance = pDesc->pInstances[i];
+        const MeshPassInstance &instance = desc.pInstances[i];
         if (instance.meshIndex >= pPass->meshCount)
         {
             continue;
         }
 
+        // Culling appends without a bounds check, so the list must be able to hold every cluster.
         const MeshPassMesh &mesh = pPass->meshes[instance.meshIndex];
-        const u64 constantsAddress = pFrameHeap->gpuAddress + (i * sizeof(FrameConstants));
-        pConstants[i] = buildConstants(mesh, instance, *pDesc, constantsAddress);
-        gfxDrawMeshTasks(pCommands, constantsAddress, mesh.meshletCount);
+        if (mesh.meshletCount > (MeshPassMaxVisibleClusters - clusterCount))
+        {
+            break;
+        }
+        clusterCount += mesh.meshletCount;
+
+        GpuClusterCullParams cullParams{};
+        cullParams.passParamsBda = frameHeap.gpuAddress + offsetof(FrameConstants, params);
+        cullParams.instanceIndex = instanceCount;
+        pConstants->cullParams[instanceCount] = cullParams;
+        pConstants->instances[instanceCount] = buildInstance(mesh, instance, desc.cameraPosition);
+        instanceCount += 1u;
+    }
+
+    GpuClusterDrawArgs drawArgs{};
+    drawArgs.groupCountX = GpuClusterGridWidth;
+    drawArgs.groupCountZ = 1u;
+    pConstants->drawArgs = drawArgs;
+
+    GpuMeshPassParams params{};
+    params.instancesBda = frameHeap.gpuAddress + offsetof(FrameConstants, instances);
+    params.visibleClustersBda = pPass->visibleClusterHeap.gpuAddress;
+    params.drawArgsBda = frameHeap.gpuAddress + offsetof(FrameConstants, drawArgs);
+    params.shadingMode = desc.shadingMode;
+    params.visibilityTextureIndex = gfxGetSampledIndex(pPass->pVisibilityTarget);
+    params.outputTextureIndex = gfxGetStorageIndex(pPass->pColorTarget);
+    writeViewParams(*pPass, desc, &params);
+    pConstants->params = params;
+    return instanceCount;
+}
+
+static void writeViewParams(const MeshPass &pass, const MeshPassDrawDesc &desc, GpuMeshPassParams *pOutParams)
+{
+    const glm::mat4 rows = glm::transpose(desc.relativeToClip);
+    for (glm::length_t row = 0; row < 4; row += 1)
+    {
+        pOutParams->relativeToClip[row] = toGpuFloat4(rows[row]);
+    }
+
+    // Gribb-Hartmann planes. Reverse-Z puts the near plane at z = w, and there is no far plane.
+    const glm::vec4 planes[] = { rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1],
+                                 rows[3] - rows[2] };
+    static_assert(ARRAY_COUNT(planes) == ARRAY_COUNT(pOutParams->frustumPlanes), "Frustum plane count mismatch.");
+    for (u32 i = 0u; i < ARRAY_COUNT(planes); i += 1u)
+    {
+        pOutParams->frustumPlanes[i] = toGpuFloat4(planes[i] / glm::length(glm::vec3(planes[i])));
+    }
+
+    // Unprojecting (x, y, 1, 1) gives a point on the near plane, whose xyz is the view ray scaled by a constant.
+    const glm::dmat4 clipToRelative = glm::inverse(glm::dmat4(desc.relativeToClip));
+    const glm::dvec4 rayPerPixelX = clipToRelative[0] * (2.0 / static_cast<f64>(pass.targetExtent.x));
+    const glm::dvec4 rayPerPixelY = clipToRelative[1] * (2.0 / static_cast<f64>(pass.targetExtent.y));
+    const glm::dvec4 rayAtOrigin = clipToRelative[2] + clipToRelative[3] - clipToRelative[0] - clipToRelative[1];
+    pOutParams->pixelToRelative[0] = toGpuFloat4(glm::vec4(rayPerPixelX));
+    pOutParams->pixelToRelative[1] = toGpuFloat4(glm::vec4(rayPerPixelY));
+    pOutParams->pixelToRelative[2] = toGpuFloat4(glm::vec4(rayAtOrigin));
+
+    pOutParams->viewportWidth = pass.targetExtent.x;
+    pOutParams->viewportHeight = pass.targetExtent.y;
+}
+
+static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassInstance &instance,
+                                     const glm::dvec3 &cameraPosition)
+{
+    // Subtracting in double precision keeps vertices stable far away from the world origin.
+    const glm::vec3 relativePosition = glm::vec3(instance.position - cameraPosition);
+    glm::mat4 localToRelative = glm::mat4(instance.rotation);
+    localToRelative[3] = glm::vec4(relativePosition, 1.0f);
+    const glm::mat4 rows = glm::transpose(localToRelative);
+
+    GpuInstanceData data{};
+    for (glm::length_t row = 0; row < 3; row += 1)
+    {
+        data.localToRelative[row] = toGpuFloat4(rows[row]);
+    }
+    data.meshBda = mesh.meshDataAddress;
+    data.meshletCount = mesh.meshletCount;
+    return data;
+}
+
+static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc &desc,
+                         u32 instanceCount)
+{
+    const GfxGpuHeap &frameHeap = pass.frameHeaps[desc.frameSlot];
+    const FrameConstants *pConstants = asFrameConstants(frameHeap.pCpu);
+
+    gfxBindPso(pCommands, pass.psos.pClusterCull);
+    for (u32 i = 0u; i < instanceCount; i += 1u)
+    {
+        const u64 rootAddress = frameHeap.gpuAddress + offsetof(FrameConstants, cullParams) +
+                                (i * sizeof(GpuClusterCullParams));
+        const u32 groupCount = (pConstants->instances[i].meshletCount + GpuCullGroupSize - 1u) / GpuCullGroupSize;
+        gfxDispatch(pCommands, rootAddress, glm::uvec3(groupCount, 1u, 1u));
     }
 }
 
-static FrameConstants buildConstants(const MeshPassMesh &mesh, const MeshPassInstance &instance,
-                                     const MeshPassDrawDesc &desc, u64 constantsAddress)
+// The first culling phase of a frame clears the targets; later phases load them and add to the same image.
+static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, GfxLoadOp loadOp)
 {
-    FrameConstants constants{};
-    constants.params.verticesBda = mesh.verticesAddress;
-    constants.params.meshletVerticesBda = mesh.meshletVerticesAddress;
-    constants.params.meshletTrianglesBda = mesh.meshletTrianglesAddress;
-    constants.params.meshletsBda = mesh.meshletsAddress;
-    constants.params.instancesBda = constantsAddress + offsetof(FrameConstants, instance);
-    for (u32 row = 0u; row < 4u; row += 1u)
-    {
-        constants.params.relativeToClip[row] = getMatrixRow(desc.relativeToClip, row);
-    }
+    GfxColorAttachment visibilityAttachment{};
+    visibilityAttachment.pRenderView = pass.pVisibilityTarget;
+    visibilityAttachment.load = loadOp;
+    visibilityAttachment.store = GfxStoreOp::Store;
+    visibilityAttachment.clearUint = glm::uvec4(GpuInvalidCluster);
 
-    // Subtracting in double precision keeps vertices stable far away from the world origin.
-    const glm::vec3 relativePosition = glm::vec3(instance.position - desc.cameraPosition);
-    glm::mat4 localToRelative = glm::mat4(instance.rotation);
-    localToRelative[3] = glm::vec4(relativePosition, 1.0f);
-    for (u32 row = 0u; row < 3u; row += 1u)
+    GfxDepthAttachment depthAttachment{};
+    depthAttachment.pRenderView = pass.pDepthTarget;
+    depthAttachment.load = loadOp;
+    depthAttachment.store = GfxStoreOp::Store;
+    depthAttachment.clear = 0.0f;
+
+    GfxRenderingDesc renderingDesc{};
+    renderingDesc.pColors = &visibilityAttachment;
+    renderingDesc.colorCount = 1u;
+    renderingDesc.pDepth = &depthAttachment;
+
+    const GfxGpuHeap &frameHeap = pass.frameHeaps[frameSlot];
+    gfxBeginRendering(pCommands, &renderingDesc);
+    gfxBindPso(pCommands, pass.psos.pVisibility);
+    gfxDrawMeshTasksIndirect(pCommands, frameHeap.gpuAddress + offsetof(FrameConstants, params), &frameHeap,
+                             offsetof(FrameConstants, drawArgs));
+    gfxEndRendering(pCommands);
+}
+
+static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
+{
+    const glm::uvec2 tileCount = (pass.targetExtent + (GpuShadeTileSize - 1u)) / GpuShadeTileSize;
+    gfxBindPso(pCommands, pass.psos.pShade);
+    gfxDispatch(pCommands, pass.frameHeaps[frameSlot].gpuAddress + offsetof(FrameConstants, params),
+                glm::uvec3(tileCount, 1u));
+}
+
+u32 meshPassReadVisibleClusterCount(const MeshPass *pPass, u32 frameSlot)
+{
+    if ((pPass == nullptr) || (frameSlot >= MeshPassFrameSlots) || (pPass->frameHeaps[frameSlot].pCpu == nullptr))
     {
-        constants.instance.localToRelative[row] = getMatrixRow(localToRelative, row);
+        return 0u;
     }
-    return constants;
+    return asFrameConstants(pPass->frameHeaps[frameSlot].pCpu)->drawArgs.clusterCount;
 }
 
 // Reinterpret file and mapped GPU heap bytes as typed ABI structs.
@@ -320,8 +526,12 @@ static FrameConstants *asFrameConstants(u8 *pBytes)
     return reinterpret_cast<FrameConstants*>(pBytes);
 }
 
-static GpuFloat4 getMatrixRow(const glm::mat4 &matrix, u32 row)
+static GpuMeshData *asMeshData(u8 *pBytes)
 {
-    const glm::length_t rowIndex = static_cast<glm::length_t>(row);
-    return GpuFloat4{ matrix[0][rowIndex], matrix[1][rowIndex], matrix[2][rowIndex], matrix[3][rowIndex] };
+    return reinterpret_cast<GpuMeshData*>(pBytes);
+}
+
+static GpuFloat4 toGpuFloat4(const glm::vec4 &value)
+{
+    return GpuFloat4{ value.x, value.y, value.z, value.w };
 }

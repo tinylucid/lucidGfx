@@ -231,7 +231,6 @@ static GfxPso *createOverlayPso(GfxDevice *pDevice, const GfxShaderStage *pVerte
     psoDesc.colorTargetCount = 1u;
     psoDesc.depthMode = GfxDepthMode::Disabled;
     psoDesc.cullMode = GfxCullMode::None;
-    psoDesc.pushDataSizeBytes = static_cast<u32>(sizeof(u64));
     return gfxCreateGraphicsPso(pDevice, &psoDesc);
 }
 
@@ -459,6 +458,13 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
     frameIndexValue[0] = '\0';
     appendUint(frameIndexValue, 0u, ARRAY_COUNT(frameIndexValue), pMetrics->frameIndex);
 
+    char clusterValue[32];
+    clusterValue[0] = '\0';
+    u32 clusterLength = appendUint(clusterValue, 0u, ARRAY_COUNT(clusterValue),
+                                   static_cast<u64>(pMetrics->visibleClusterCount));
+    clusterLength = appendStr(clusterValue, clusterLength, ARRAY_COUNT(clusterValue), "/");
+    appendUint(clusterValue, clusterLength, ARRAY_COUNT(clusterValue), static_cast<u64>(pMetrics->totalClusterCount));
+
     // Colors are packed 0xAABBGGRR.
     const u32 bgColor = 0xC818120Cu;
     const u32 greenKeyColor = 0xFF00FF00u;   // #00FF00
@@ -479,6 +485,7 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
         { "FRAME: ", frameValue, magentaKeyColor },
         { "CPU: ", cpuValue, greenKeyColor },
         { "GPU: ", gpuTimeValue, magentaKeyColor },
+        { "CLUSTERS: ", clusterValue, magentaKeyColor },
         { "RES: ", resolutionValue, greenKeyColor },
         { "MODE: ", modeValue, greenKeyColor },
         { "SWP: ", imageCountValue, greenKeyColor },
@@ -525,6 +532,7 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
         { "PAN: ", "RIGHT DRAG", greenKeyColor },
         { "ZOOM: ", "SCROLL", greenKeyColor },
         { "RESET VIEW: ", "R", greenKeyColor },
+        { "SHADING: ", "M", greenKeyColor },
         { "PRESENT MODE: ", "V", greenKeyColor },
         { "QUIT: ", "ESC", greenKeyColor }
     };

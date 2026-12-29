@@ -46,7 +46,9 @@
 
 ### Runtime
 
-* \[ \] Initialize Vulkan 1.4 on RADV + WSI swapchain, single `mmap` arena, and global `VK_EXT_descriptor_heap`.
+* \[x\] Initialize Vulkan 1.4 on RADV + WSI swapchain and global `VK_EXT_descriptor_heap`. Shaders see the heap as set 0 (`shaders/descriptorHeap.slang`), mapped at shader creation because `slangc` 2025.4 has no native heap support.
+
+* \[ \] Move all runtime allocations into a single `mmap` arena.
 
 * \[x\] Implement `VK_EXT_shader_object` loading from `.shdr` (use `VK_SHADER_CREATE_LINK_STAGE_BIT_EXT` for mesh + fragment stages).
 
@@ -56,9 +58,9 @@
 
 * \[x\] Implement single-pass Dynamic Rendering: Mesh Shader $\rightarrow$ Reverse-Z `D32_SFLOAT` depth with directly shaded meshlets.
 
-* \[ \] Replace direct shading with an `RG32_UINT` Visibility Buffer (`r = visible_cluster_idx`, `g = triangle_id`).
+* \[x\] Replace direct shading with an `RG32_UINT` Visibility Buffer (`r = visible_cluster_idx`, `g = triangle_id`). `visible_cluster_idx` indexes a per-frame `GpuVisibleCluster` list written by the culling pass, which already does frustum and normal-cone culling.
 
-* \[ \] Add a debug `8x8` compute shading pass that reads the visibility buffer and outputs meshlet ID, triangle ID, or interpolated normal colors.
+* \[x\] Add a debug `8x8` compute shading pass that reads the visibility buffer and outputs meshlet ID, triangle ID, or interpolated normal colors.
 
 * \[ \] **Phase 1b (LOD DAG Prep):** Integrate `meshoptimizer`'s `clusterlod.h` (following the DAG structure in [nvpro-samples/vk_lod_clusters](https://github.com/nvpro-samples/vk_lod_clusters), without raytracing) into `meshcook` and verify GPU-driven LOD selection on the resident `.obj` mesh.
 
@@ -76,11 +78,11 @@
 
 ### Runtime Upgrades
 
-* \[ \] **Two-Pass Reverse-Z HZB Culling:**
+* \[ \] **Two-Pass Reverse-Z HZB Culling:** (the Phase 1 visibility buffer is laid out for this: both phases append to one `GpuVisibleCluster` list, so indices stay unique, and each phase has its own `GpuClusterDrawArgs` with a `firstCluster` offset)
 
   1. Pass 1 (Compute): LOD traverse + frustum/prev-HZB cull $\rightarrow$ `draw_list_p1` & `retest_list`.
 
-  2. Pass 2 (Mesh + Frag): Clear depth (`0.0`) & vis buffer (`0xFFFFFFFF`), `vkCmdDrawMeshTasksIndirectCountEXT` on `draw_list_p1`.
+  2. Pass 2 (Mesh + Frag): Clear depth (`0.0`) & vis buffer (`0xFFFFFFFF`), `vkCmdDrawMeshTasksIndirectEXT` on `draw_list_p1`. One draw covers the whole list as a 256-wide 2D group grid, since one dimension is limited to 65535 groups.
 
   3. Pass 3 (Compute): Build Phase-1 min-pyramid HZB (handle non-PoT dimensions conservatively; use `VK_SAMPLER_REDUCTION_MODE_MIN`).
 
