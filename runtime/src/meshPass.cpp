@@ -10,30 +10,31 @@ struct FrameConstants
 
 static GfxPso *createMeshPso(GfxDevice *pDevice, const GfxShaderStage *pMeshShader,
                              const GfxShaderStage *pFragmentShader, GfxFormat colorFormat);
-static bool loadMesh(MeshPass *pPass, const char *pMeshPath);
+static bool loadMesh(GfxDevice *pDevice, const char *pMeshPath, MeshPassMesh *pOutMesh);
 static bool validateMeshHeader(const AssetMeshHeader &header, u64 fileSizeBytes);
 static bool isSectionValid(const AssetBlobHeader &blob, u64 offsetBytes, u64 count, u64 strideBytes);
-static bool uploadPayload(MeshPass *pPass, const GfxGpuHeap *pStagingHeap, const AssetBlobHeader &blob);
+static bool uploadPayload(GfxDevice *pDevice, const GfxGpuHeap *pStagingHeap, const AssetBlobHeader &blob,
+                          GfxGpuHeap *pOutHeap);
+static FrameConstants buildConstants(const MeshPassMesh &mesh, const MeshPassInstance &instance,
+                                     const MeshPassDrawDesc &desc, u64 constantsAddress);
 static const AssetMeshHeader *asMeshHeader(const u8 *pBytes);
 static FrameConstants *asFrameConstants(u8 *pBytes);
 static GpuFloat4 getMatrixRow(const glm::mat4 &matrix, u32 row);
 
 bool meshPassCreate(GfxDevice *pDevice,
-                    const char *pMeshPath,
                     const GfxShaderStage *pMeshShader,
                     const GfxShaderStage *pFragmentShader,
                     GfxFormat colorFormat,
                     MeshPass *pOutPass)
 {
-    if ((pDevice == nullptr) || (pMeshPath == nullptr) || (pMeshShader == nullptr) || (pFragmentShader == nullptr) ||
-        (pOutPass == nullptr))
+    if ((pDevice == nullptr) || (pMeshShader == nullptr) || (pFragmentShader == nullptr) || (pOutPass == nullptr))
     {
         return false;
     }
 
     pOutPass->pDevice = pDevice;
     pOutPass->pPso = createMeshPso(pDevice, pMeshShader, pFragmentShader, colorFormat);
-    if ((pOutPass->pPso == nullptr) || !loadMesh(pOutPass, pMeshPath))
+    if (pOutPass->pPso == nullptr)
     {
         meshPassDestroy(pOutPass);
         return false;
@@ -41,7 +42,8 @@ bool meshPassCreate(GfxDevice *pDevice,
 
     for (u32 i = 0u; i < MeshPassFrameSlots; i += 1u)
     {
-        pOutPass->frameHeaps[i] = gfxCreateGpuHeap(pDevice, sizeof(FrameConstants), GfxMemoryType::CpuVisible);
+        pOutPass->frameHeaps[i] = gfxCreateGpuHeap(pDevice, sizeof(FrameConstants) * MeshPassMaxInstances,
+                                                   GfxMemoryType::CpuVisible);
         if (pOutPass->frameHeaps[i].pCpu == nullptr)
         {
             meshPassDestroy(pOutPass);
@@ -70,7 +72,31 @@ static GfxPso *createMeshPso(GfxDevice *pDevice, const GfxShaderStage *pMeshShad
     return gfxCreateGraphicsPso(pDevice, &psoDesc);
 }
 
-static bool loadMesh(MeshPass *pPass, const char *pMeshPath)
+bool meshPassAddMesh(MeshPass *pPass, const char *pMeshPath)
+{
+    if ((pPass == nullptr) || (pPass->pDevice == nullptr) || (pMeshPath == nullptr))
+    {
+        return false;
+    }
+    if (pPass->meshCount >= MeshPassMaxMeshes)
+    {
+        platformLogError("Too many meshes.");
+        return false;
+    }
+
+    MeshPassMesh mesh{};
+    if (!loadMesh(pPass->pDevice, pMeshPath, &mesh))
+    {
+        gfxDestroyGpuHeap(&mesh.geometryHeap);
+        return false;
+    }
+
+    pPass->meshes[pPass->meshCount] = mesh;
+    pPass->meshCount += 1u;
+    return true;
+}
+
+static bool loadMesh(GfxDevice *pDevice, const char *pMeshPath, MeshPassMesh *pOutMesh)
 {
     u64 fileSizeBytes = 0u;
     if ((platformGetFileSize(pMeshPath, &fileSizeBytes) != PlatformResult::Success) ||
@@ -81,7 +107,7 @@ static bool loadMesh(MeshPass *pPass, const char *pMeshPath)
     }
 
     // Reading straight into staging memory avoids an extra copy of the whole mesh.
-    GfxGpuHeap stagingHeap = gfxCreateGpuHeap(pPass->pDevice, fileSizeBytes, GfxMemoryType::CpuVisible);
+    GfxGpuHeap stagingHeap = gfxCreateGpuHeap(pDevice, fileSizeBytes, GfxMemoryType::CpuVisible);
     if (stagingHeap.pCpu == nullptr)
     {
         platformLogError("Failed to allocate mesh staging memory.");
@@ -100,28 +126,27 @@ static bool loadMesh(MeshPass *pPass, const char *pMeshPath)
         {
             platformLogError("Invalid or outdated .meshbin; recook it with meshcook.");
         }
-        else if (header.meshletCount > gfxGetDeviceCaps(pPass->pDevice)->maxMeshTaskGroupCount)
+        else if (header.meshletCount > gfxGetDeviceCaps(pDevice)->maxMeshTaskGroupCount)
         {
             platformLogError("The mesh has more meshlets than one draw supports.");
             ok = false;
         }
         else
         {
-            ok = uploadPayload(pPass, &stagingHeap, header.blob);
+            ok = uploadPayload(pDevice, &stagingHeap, header.blob, &pOutMesh->geometryHeap);
         }
 
         if (ok)
         {
-            const u64 payloadAddress = pPass->geometryHeap.gpuAddress;
-            pPass->verticesAddress = payloadAddress + (header.verticesOffsetBytes - header.blob.payloadOffsetBytes);
-            pPass->meshletVerticesAddress = payloadAddress +
-                                            (header.meshletVerticesOffsetBytes - header.blob.payloadOffsetBytes);
-            pPass->meshletTrianglesAddress = payloadAddress +
-                                             (header.meshletTrianglesOffsetBytes - header.blob.payloadOffsetBytes);
-            pPass->meshletsAddress = payloadAddress + (header.meshletsOffsetBytes - header.blob.payloadOffsetBytes);
-            pPass->meshletCount = header.meshletCount;
-            pPass->boundsCenter = glm::vec3(header.boundsCenter[0], header.boundsCenter[1], header.boundsCenter[2]);
-            pPass->boundsRadius = header.boundsRadius;
+            // File offsets become addresses by rebasing them from the payload start to the heap start.
+            const u64 baseAddress = pOutMesh->geometryHeap.gpuAddress - header.blob.payloadOffsetBytes;
+            pOutMesh->verticesAddress = baseAddress + header.verticesOffsetBytes;
+            pOutMesh->meshletVerticesAddress = baseAddress + header.meshletVerticesOffsetBytes;
+            pOutMesh->meshletTrianglesAddress = baseAddress + header.meshletTrianglesOffsetBytes;
+            pOutMesh->meshletsAddress = baseAddress + header.meshletsOffsetBytes;
+            pOutMesh->meshletCount = header.meshletCount;
+            pOutMesh->boundsCenter = glm::vec3(header.boundsCenter[0], header.boundsCenter[1], header.boundsCenter[2]);
+            pOutMesh->boundsRadius = header.boundsRadius;
         }
     }
     else
@@ -155,18 +180,18 @@ static bool isSectionValid(const AssetBlobHeader &blob, u64 offsetBytes, u64 cou
            ((count * strideBytes) <= (payloadEndBytes - offsetBytes));
 }
 
-static bool uploadPayload(MeshPass *pPass, const GfxGpuHeap *pStagingHeap, const AssetBlobHeader &blob)
+static bool uploadPayload(GfxDevice *pDevice, const GfxGpuHeap *pStagingHeap, const AssetBlobHeader &blob,
+                          GfxGpuHeap *pOutHeap)
 {
-    pPass->geometryHeap = gfxCreateGpuHeap(pPass->pDevice, blob.payloadSizeBytes, GfxMemoryType::GpuOnly);
-    GfxCommandPool *pPool = gfxCreateCommandPool(pPass->pDevice);
-    GfxTimelineSemaphore *pTimeline = gfxCreateTimelineSemaphore(pPass->pDevice, 0u);
+    *pOutHeap = gfxCreateGpuHeap(pDevice, blob.payloadSizeBytes, GfxMemoryType::GpuOnly);
+    GfxCommandPool *pPool = gfxCreateCommandPool(pDevice);
+    GfxTimelineSemaphore *pTimeline = gfxCreateTimelineSemaphore(pDevice, 0u);
     GfxCommandBuffer *pCommands = gfxBeginCommands(pPool);
 
-    bool ok = (pPass->geometryHeap.gpuAddress != 0u) && (pTimeline != nullptr) && (pCommands != nullptr);
+    bool ok = (pOutHeap->gpuAddress != 0u) && (pTimeline != nullptr) && (pCommands != nullptr);
     if (ok)
     {
-        gfxCopyGpuHeap(pCommands, &pPass->geometryHeap, 0u, pStagingHeap, blob.payloadOffsetBytes,
-                       blob.payloadSizeBytes);
+        gfxCopyGpuHeap(pCommands, pOutHeap, 0u, pStagingHeap, blob.payloadOffsetBytes, blob.payloadSizeBytes);
         gfxEndCommands(pCommands);
 
         GfxSubmitDesc submitDesc{};
@@ -174,7 +199,7 @@ static bool uploadPayload(MeshPass *pPass, const GfxGpuHeap *pStagingHeap, const
         submitDesc.commandCount = 1u;
         submitDesc.completion.pSemaphore = pTimeline;
         submitDesc.completion.value = 1u;
-        ok = gfxSubmit(pPass->pDevice, &submitDesc) == GfxResult::Success;
+        ok = gfxSubmit(pDevice, &submitDesc) == GfxResult::Success;
         if (ok)
         {
             gfxWaitTimeline(submitDesc.completion);
@@ -222,47 +247,66 @@ void meshPassDestroy(MeshPass *pPass)
     {
         gfxDestroyGpuHeap(&pPass->frameHeaps[i]);
     }
-    gfxDestroyGpuHeap(&pPass->geometryHeap);
+    for (u32 i = 0u; i < pPass->meshCount; i += 1u)
+    {
+        gfxDestroyGpuHeap(&pPass->meshes[i].geometryHeap);
+    }
     gfxDestroyPso(pPass->pPso);
     pPass->pPso = nullptr;
     pPass->pDevice = nullptr;
-    pPass->meshletCount = 0u;
+    pPass->meshCount = 0u;
 }
 
 void meshPassDraw(MeshPass *pPass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc *pDesc)
 {
     if ((pPass == nullptr) || (pCommands == nullptr) || (pDesc == nullptr) || (pPass->pPso == nullptr) ||
-        (pDesc->frameSlot >= MeshPassFrameSlots))
+        (pDesc->frameSlot >= MeshPassFrameSlots) || (pDesc->instanceCount > MeshPassMaxInstances))
     {
         return;
     }
 
     const GfxGpuHeap *pFrameHeap = &pPass->frameHeaps[pDesc->frameSlot];
+    FrameConstants *pConstants = asFrameConstants(pFrameHeap->pCpu);
 
+    gfxBindPso(pCommands, pPass->pPso);
+    for (u32 i = 0u; i < pDesc->instanceCount; i += 1u)
+    {
+        const MeshPassInstance &instance = pDesc->pInstances[i];
+        if (instance.meshIndex >= pPass->meshCount)
+        {
+            continue;
+        }
+
+        const MeshPassMesh &mesh = pPass->meshes[instance.meshIndex];
+        const u64 constantsAddress = pFrameHeap->gpuAddress + (i * sizeof(FrameConstants));
+        pConstants[i] = buildConstants(mesh, instance, *pDesc, constantsAddress);
+        gfxDrawMeshTasks(pCommands, constantsAddress, mesh.meshletCount);
+    }
+}
+
+static FrameConstants buildConstants(const MeshPassMesh &mesh, const MeshPassInstance &instance,
+                                     const MeshPassDrawDesc &desc, u64 constantsAddress)
+{
     FrameConstants constants{};
-    constants.params.verticesBda = pPass->verticesAddress;
-    constants.params.meshletVerticesBda = pPass->meshletVerticesAddress;
-    constants.params.meshletTrianglesBda = pPass->meshletTrianglesAddress;
-    constants.params.meshletsBda = pPass->meshletsAddress;
-    constants.params.instancesBda = pFrameHeap->gpuAddress + offsetof(FrameConstants, instance);
+    constants.params.verticesBda = mesh.verticesAddress;
+    constants.params.meshletVerticesBda = mesh.meshletVerticesAddress;
+    constants.params.meshletTrianglesBda = mesh.meshletTrianglesAddress;
+    constants.params.meshletsBda = mesh.meshletsAddress;
+    constants.params.instancesBda = constantsAddress + offsetof(FrameConstants, instance);
     for (u32 row = 0u; row < 4u; row += 1u)
     {
-        constants.params.relativeToClip[row] = getMatrixRow(pDesc->relativeToClip, row);
+        constants.params.relativeToClip[row] = getMatrixRow(desc.relativeToClip, row);
     }
 
     // Subtracting in double precision keeps vertices stable far away from the world origin.
-    const glm::vec3 relativePosition = glm::vec3(pDesc->instancePosition - pDesc->cameraPosition);
-    glm::mat4 localToRelative = glm::mat4(pDesc->instanceRotation);
+    const glm::vec3 relativePosition = glm::vec3(instance.position - desc.cameraPosition);
+    glm::mat4 localToRelative = glm::mat4(instance.rotation);
     localToRelative[3] = glm::vec4(relativePosition, 1.0f);
     for (u32 row = 0u; row < 3u; row += 1u)
     {
         constants.instance.localToRelative[row] = getMatrixRow(localToRelative, row);
     }
-
-    *asFrameConstants(pFrameHeap->pCpu) = constants;
-
-    gfxBindPso(pCommands, pPass->pPso);
-    gfxDrawMeshTasks(pCommands, pFrameHeap->gpuAddress, pPass->meshletCount);
+    return constants;
 }
 
 // Reinterpret file and mapped GPU heap bytes as typed ABI structs.

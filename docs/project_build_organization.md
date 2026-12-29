@@ -75,11 +75,11 @@ build/all-debug/bin/shadercook --all    # Cook stale shaders once
 build/all-debug/bin/shadercook --watch  # Same, then recook whenever a shader or include is saved
 ```
 
-Cook a mesh and run it. Without an argument the runtime loads `cooked/nymph.meshbin`, and it falls back to a test triangle if no mesh can be loaded:
+Cook meshes and run them. Several meshes are shown side by side. Without arguments the runtime loads `cooked/nymph.meshbin`, and it falls back to a test triangle if no mesh can be loaded:
 
 ```bash
 build/all-release/bin/meshcook --input assets/objs/NYMPH.OBJ --output cooked/nymph.meshbin
-build/all-debug/bin/lucid_runtime [cooked/other.meshbin]
+build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...]
 ```
 
 Debug builds of `lucid_runtime` pick up recooked shaders while running. After changing `shared/gpuAbi.h`, rebuild and restart the runtime as well: its C++ structs would no longer match the reloaded shaders.

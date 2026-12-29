@@ -22,11 +22,12 @@ static constexpr u64 TargetFrameNs = NanosPerSecond / MailboxTargetFps;
 static constexpr u64 MinimizedSleepNs = 16000000ull;
 static constexpr u64 ShaderArenaSizeBytes = 1024ull * 1024ull;
 static constexpr u32 MaxPathBytes = 1024u;
-static constexpr const char *DefaultMeshPath = "cooked/nymph.meshbin";
+static constexpr const char *DefaultMeshPaths[] = { "cooked/nymph.meshbin" };
 static constexpr f32 VerticalFovRadians = 0.7f;
 static constexpr f64 TurntableRadiansPerSecond = 0.4;
 
 static_assert(FramesInFlight <= MeshPassFrameSlots, "MeshPassFrameSlots must cover FramesInFlight.");
+static_assert(MeshPassMaxMeshes <= MeshPassMaxInstances, "Every mesh must fit as an instance.");
 
 #if defined(LUCID_DEBUG)
 static_assert(FramesInFlight <= DebugOverlayFrameSlots, "DebugOverlayFrameSlots must cover FramesInFlight.");
@@ -93,6 +94,12 @@ struct ShaderPair
     GfxShaderStage fragment;
 };
 
+struct MeshList
+{
+    const char *const *ppPaths;
+    u32 count;
+};
+
 // Bump arena for shader blobs; released once their PSOs are created.
 struct ShaderArena
 {
@@ -149,11 +156,11 @@ struct App
 #endif
 };
 
-static bool createApp(App *pApp, const char *pMeshPath);
-static bool createPsos(App *pApp, const char *pMeshPath);
+static bool createApp(App *pApp, const MeshList &meshList);
+static bool createPsos(App *pApp, const MeshList &meshList);
 static bool createShaderArena(ShaderArena *pOutArena);
 static GfxPso *createTrianglePso(GfxDevice *pDevice, ShaderArena *pArena);
-static bool createMeshPass(App *pApp, const char *pMeshPath, ShaderArena *pArena);
+static bool createMeshPass(App *pApp, const MeshList &meshList, ShaderArena *pArena);
 static bool loadShaderPair(ShaderSet shaderSet, ShaderArena *pArena, ShaderPair *pOutPair);
 static bool loadShaderStage(const char *pFileName, ShaderArena *pArena, GfxShaderStage *pOutStage);
 static void destroyApp(App *pApp);
@@ -161,7 +168,7 @@ static void updatePaceMode(App *pApp);
 static GfxResult renderFrame(App *pApp, bool *pOutPresented);
 static bool resizeDepthTarget(App *pApp, glm::uvec2 extent);
 static void waitForSubmittedFrames(const App *pApp);
-static void drawMesh(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent);
+static void drawMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent);
 static void paceFrame(App *pApp, bool wasPresented);
 
 #if defined(LUCID_DEBUG)
@@ -177,7 +184,7 @@ static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotInd
 static void endFrameStats(FrameStats *pStats, bool wasPresented);
 #endif
 
-static bool createApp(App *pApp, const char *pMeshPath)
+static bool createApp(App *pApp, const MeshList &meshList)
 {
     PlatformWindowDesc windowDesc{};
     windowDesc.pTitle = "lucidGfx";
@@ -213,7 +220,7 @@ static bool createApp(App *pApp, const char *pMeshPath)
     }
 #endif
 
-    if (!createPsos(pApp, pMeshPath))
+    if (!createPsos(pApp, meshList))
     {
         return false;
     }
@@ -244,7 +251,7 @@ static bool createApp(App *pApp, const char *pMeshPath)
     return true;
 }
 
-static bool createPsos(App *pApp, const char *pMeshPath)
+static bool createPsos(App *pApp, const MeshList &meshList)
 {
     ShaderArena arena{};
     if (!createShaderArena(&arena))
@@ -253,10 +260,10 @@ static bool createPsos(App *pApp, const char *pMeshPath)
     }
 
     pApp->pTrianglePso = createTrianglePso(pApp->pDevice, &arena);
-    pApp->hasMesh = createMeshPass(pApp, pMeshPath, &arena);
+    pApp->hasMesh = createMeshPass(pApp, meshList, &arena);
     if (!pApp->hasMesh)
     {
-        platformLogInfo("No mesh loaded; drawing the test triangle. Pass a .meshbin path as the first argument.");
+        platformLogInfo("No mesh loaded; drawing the test triangle. Pass .meshbin paths as arguments.");
     }
 #if defined(LUCID_DEBUG)
     if (pApp->pTrianglePso != nullptr)
@@ -308,12 +315,31 @@ static GfxPso *createTrianglePso(GfxDevice *pDevice, ShaderArena *pArena)
     return gfxCreateGraphicsPso(pDevice, &psoDesc);
 }
 
-static bool createMeshPass(App *pApp, const char *pMeshPath, ShaderArena *pArena)
+static bool createMeshPass(App *pApp, const MeshList &meshList, ShaderArena *pArena)
 {
     ShaderPair shaders{};
-    return loadShaderPair(ShaderSet::Meshlet, pArena, &shaders) &&
-           meshPassCreate(pApp->pDevice, pMeshPath, &shaders.geometry, &shaders.fragment, SwapchainFormat,
-                          &pApp->meshPass);
+    if (!loadShaderPair(ShaderSet::Meshlet, pArena, &shaders) ||
+        !meshPassCreate(pApp->pDevice, &shaders.geometry, &shaders.fragment, SwapchainFormat, &pApp->meshPass))
+    {
+        return false;
+    }
+
+    for (u32 i = 0u; i < meshList.count; i += 1u)
+    {
+        if (!meshPassAddMesh(&pApp->meshPass, meshList.ppPaths[i]))
+        {
+            char message[MaxPathBytes];
+            stringConcatBounded(message, sizeof(message), "Skipping mesh ", meshList.ppPaths[i]);
+            platformLogError(message);
+        }
+    }
+
+    if (pApp->meshPass.meshCount == 0u)
+    {
+        meshPassDestroy(&pApp->meshPass);
+        return false;
+    }
+    return true;
 }
 
 static bool loadShaderPair(ShaderSet shaderSet, ShaderArena *pArena, ShaderPair *pOutPair)
@@ -452,7 +478,7 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
     gfxBeginRendering(pCommands, &renderingDesc);
     if (pApp->hasMesh)
     {
-        drawMesh(pApp, pCommands, slotIndex, frame.extent);
+        drawMeshes(pApp, pCommands, slotIndex, frame.extent);
     }
     else
     {
@@ -515,8 +541,8 @@ static void waitForSubmittedFrames(const App *pApp)
     gfxWaitTimeline(lastFrame);
 }
 
-// Frames the mesh and spins it around its vertical axis.
-static void drawMesh(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent)
+// Lines the meshes up side by side, frames them all and spins each around its vertical axis.
+static void drawMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent)
 {
     const f64 elapsedSeconds = static_cast<f64>(platformGetTimeNs() - pApp->startTimeNs) /
                                static_cast<f64>(NanosPerSecond);
@@ -529,9 +555,33 @@ static void drawMesh(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm:
 
     const f32 aspect = static_cast<f32>(extent.x) / static_cast<f32>(extent.y);
     const f32 tanHalfFovY = glm::tan(VerticalFovRadians * 0.5f);
-    const f32 halfFovMin = glm::atan(tanHalfFovY * glm::min(aspect, 1.0f));
-    const f32 radius = pApp->meshPass.boundsRadius;
-    const f32 distance = radius / glm::sin(halfFovMin);
+    const f32 halfFovY = VerticalFovRadians * 0.5f;
+    const f32 halfFovX = glm::atan(tanHalfFovY * aspect);
+
+    const MeshPass &meshPass = pApp->meshPass;
+    f32 totalWidth = 0.0f;
+    for (u32 i = 0u; i < meshPass.meshCount; i += 1u)
+    {
+        totalWidth += meshPass.meshes[i].boundsRadius * 2.0f;
+    }
+
+    // Each bounding sphere must fit inside the horizontal and vertical field of view.
+    MeshPassInstance instances[MeshPassMaxMeshes];
+    f32 leftEdge = totalWidth * -0.5f;
+    f32 distance = 0.0f;
+    for (u32 i = 0u; i < meshPass.meshCount; i += 1u)
+    {
+        const MeshPassMesh &mesh = meshPass.meshes[i];
+        const f32 centerX = leftEdge + mesh.boundsRadius;
+        leftEdge += mesh.boundsRadius * 2.0f;
+        const f32 distanceX = (mesh.boundsRadius / glm::sin(halfFovX)) + (glm::abs(centerX) / glm::tan(halfFovX));
+        const f32 distanceY = mesh.boundsRadius / glm::sin(halfFovY);
+        distance = glm::max(distance, glm::max(distanceX, distanceY));
+
+        instances[i].position = glm::dvec3(glm::vec3(centerX, 0.0f, 0.0f) - (rotation * mesh.boundsCenter));
+        instances[i].rotation = rotation;
+        instances[i].meshIndex = i;
+    }
 
     // Reverse-Z projection with an infinite far plane; the camera looks along -Z and +Y points up on screen.
     glm::mat4 relativeToClip(0.0f);
@@ -542,9 +592,9 @@ static void drawMesh(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm:
 
     MeshPassDrawDesc drawDesc{};
     drawDesc.cameraPosition = glm::dvec3(0.0, 0.0, static_cast<f64>(distance));
-    drawDesc.instancePosition = -glm::dvec3(rotation * pApp->meshPass.boundsCenter);
-    drawDesc.instanceRotation = rotation;
     drawDesc.relativeToClip = relativeToClip;
+    drawDesc.pInstances = instances;
+    drawDesc.instanceCount = meshPass.meshCount;
     drawDesc.frameSlot = slotIndex;
     meshPassDraw(&pApp->meshPass, pCommands, &drawDesc);
 }
@@ -745,10 +795,15 @@ static void endFrameStats(FrameStats *pStats, bool wasPresented)
 
 int main(int argc, char **ppArgv)
 {
-    const char *pMeshPath = (argc > 1) ? ppArgv[1] : DefaultMeshPath;
+    MeshList meshList{ DefaultMeshPaths, ARRAY_COUNT(DefaultMeshPaths) };
+    if (argc > 1)
+    {
+        meshList.ppPaths = ppArgv + 1;
+        meshList.count = static_cast<u32>(argc - 1);
+    }
 
     App app{};
-    if (!createApp(&app, pMeshPath))
+    if (!createApp(&app, meshList))
     {
         destroyApp(&app);
         return 1;
