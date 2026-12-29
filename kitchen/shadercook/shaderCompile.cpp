@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <spawn.h>
+#include <set>
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -23,6 +24,7 @@ static bool runSlangc(const ShaderCompileDesc &desc, const TempPaths &temp);
 static bool runProcess(const std::vector<std::string> &args);
 static bool readCompilerOutput(const ShaderCompileDesc &desc, const TempPaths &temp, std::vector<u8> *pOutSpv,
                                u32 outWorkgroupSize[3]);
+static void removeOpaqueArrayStrides(std::vector<u8> *pSpvBytes);
 static void parseThreadGroupSize(const std::string &jsonText, u32 outSize[3]);
 static bool writeDepfile(const ShaderCompileDesc &desc, const TempPaths &temp);
 static std::vector<u8> buildShaderBlob(const ShaderCompileDesc &desc, const std::vector<u8> &spvBytes,
@@ -84,6 +86,7 @@ static bool runSlangc(const ShaderCompileDesc &desc, const TempPaths &temp)
         "-stage", ShaderStageLut[static_cast<u32>(desc.stage)].pName,
         "-entry", desc.entryPoint,
         "-fvk-use-entrypoint-name",
+        "-warnings-disable", "41012", // Implicitly adding capabilities such as subgroup operations is intended.
         "-reflection-json", temp.json
     };
     if (!desc.includeDir.empty())
@@ -161,6 +164,7 @@ static bool readCompilerOutput(const ShaderCompileDesc &desc, const TempPaths &t
         fprintf(stderr, "Invalid SPIR-V output generated for '%s'.\n", desc.inputPath.c_str());
         return false;
     }
+    removeOpaqueArrayStrides(pOutSpv);
 
     std::vector<u8> jsonBytes;
     if (kitchenReadEntireFile(temp.json, jsonBytes))
@@ -168,6 +172,55 @@ static bool readCompilerOutput(const ShaderCompileDesc &desc, const TempPaths &t
         parseThreadGroupSize(std::string(jsonBytes.begin(), jsonBytes.end()), outWorkgroupSize);
     }
     return true;
+}
+
+// Older slangc versions put ArrayStride on arrays of textures, which SPIR-V forbids for opaque types.
+static void removeOpaqueArrayStrides(std::vector<u8> *pSpvBytes)
+{
+    static constexpr usize HeaderWordCount = 5u;
+    static constexpr u32 OpTypeImage = 25u;
+    static constexpr u32 OpTypeSampledImage = 27u;
+    static constexpr u32 OpTypeArray = 28u;
+    static constexpr u32 OpTypeRuntimeArray = 29u;
+    static constexpr u32 OpDecorate = 71u;
+    static constexpr u32 DecorationArrayStride = 6u;
+
+    std::vector<u32> words(pSpvBytes->size() / sizeof(u32));
+    memcpy(words.data(), pSpvBytes->data(), pSpvBytes->size());
+
+    std::set<u32> opaqueTypes;
+    std::set<u32> opaqueArrays;
+    for (usize i = HeaderWordCount; (i < words.size()) && ((words[i] >> 16u) != 0u); i += words[i] >> 16u)
+    {
+        const u32 opcode = words[i] & 0xFFFFu;
+        if ((opcode >= OpTypeImage) && (opcode <= OpTypeSampledImage))
+        {
+            opaqueTypes.insert(words[i + 1u]);
+        }
+        else if (((opcode == OpTypeArray) || (opcode == OpTypeRuntimeArray)) &&
+                 (opaqueTypes.count(words[i + 2u]) != 0u))
+        {
+            opaqueArrays.insert(words[i + 1u]);
+        }
+    }
+
+    std::vector<u32> result;
+    result.reserve(words.size());
+    result.insert(result.end(), words.begin(), words.begin() + HeaderWordCount);
+    for (usize i = HeaderWordCount; (i < words.size()) && ((words[i] >> 16u) != 0u); i += words[i] >> 16u)
+    {
+        const bool isOpaqueStride = ((words[i] & 0xFFFFu) == OpDecorate) &&
+                                    (words[i + 2u] == DecorationArrayStride) &&
+                                    (opaqueArrays.count(words[i + 1u]) != 0u);
+        if (!isOpaqueStride)
+        {
+            result.insert(result.end(), words.begin() + static_cast<isize>(i),
+                          words.begin() + static_cast<isize>(i + (words[i] >> 16u)));
+        }
+    }
+
+    pSpvBytes->resize(result.size() * sizeof(u32));
+    memcpy(pSpvBytes->data(), result.data(), pSpvBytes->size());
 }
 
 static void parseThreadGroupSize(const std::string &jsonText, u32 outSize[3])
