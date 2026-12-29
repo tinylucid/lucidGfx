@@ -42,7 +42,7 @@
 
 * \[x\] Add `shadercook --all`: finds every `[shader("...")]` entry point in `shaders/`, recompiles only stale outputs (depfile timestamps) in parallel, and replaces each `.shdr` via atomic temp-file `rename()`. This logic lives in the cooker, not in CMake, so the watcher and the Phase 2 dashboard can reuse it.
 
-* \[ \] Add `shadercook --watch`: a tiny `inotify` loop on top of `--all`.
+* \[x\] Add `shadercook --watch`: a tiny `inotify` loop on top of `--all` that also watches the directories of included files.
 
 ### Runtime
 

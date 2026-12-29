@@ -71,7 +71,8 @@ Typical workflow: configure once (`cmake --preset all-debug`) and run `ninja -C 
 CMake only builds the cookers; it never cooks assets. After building, cook the shaders from the repository root (required once on a fresh clone, then after shader edits):
 
 ```bash
-build/all-debug/bin/shadercook --all
+build/all-debug/bin/shadercook --all    # Cook stale shaders once
+build/all-debug/bin/shadercook --watch  # Same, then recook whenever a shader or include is saved
 ```
 
 ## 3. Dependency Management

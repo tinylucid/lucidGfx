@@ -16,7 +16,8 @@
 namespace fs = std::filesystem;
 
 
-static bool collectSourceFiles(const std::string &sourceDir, std::vector<fs::path> *pOutFiles);
+static bool collectSources(const std::string &sourceDir, std::vector<fs::path> *pOutFiles,
+                           std::vector<std::string> *pOutDirs);
 static bool collectEntryPoints(const ShaderBatchDesc &desc, const fs::path &sourcePath,
                                std::vector<ShaderCompileDesc> *pOutShaders);
 static std::string stripComments(const std::string &text);
@@ -28,13 +29,16 @@ static std::vector<std::string> readDependencies(const ShaderCompileDesc &shader
 static u32 compileShaders(const std::vector<ShaderCompileDesc> &shaders);
 static void compileWorker(const std::vector<ShaderCompileDesc> *pShaders, std::atomic<u32> *pNextIndex,
                           std::atomic<u32> *pFailedCount);
+static void collectDependencyDirs(const std::vector<ShaderCompileDesc> &shaders, std::vector<std::string> *pOutDirs);
 
-bool shaderCookAll(const ShaderBatchDesc &desc)
+ShaderBatchResult shaderCookAll(const ShaderBatchDesc &desc)
 {
+    ShaderBatchResult result{};
     std::vector<fs::path> sourceFiles;
-    if (!collectSourceFiles(desc.sourceDir, &sourceFiles))
+    result.hasScannedSources = collectSources(desc.sourceDir, &sourceFiles, &result.watchDirs);
+    if (!result.hasScannedSources)
     {
-        return false;
+        return result;
     }
 
     std::vector<ShaderCompileDesc> shaders;
@@ -45,7 +49,7 @@ bool shaderCookAll(const ShaderBatchDesc &desc)
     }
     if (!validateOutputPaths(shaders))
     {
-        return false;
+        return result;
     }
 
     std::vector<ShaderCompileDesc> staleShaders;
@@ -57,19 +61,36 @@ bool shaderCookAll(const ShaderBatchDesc &desc)
         }
     }
 
-    const u32 failedCount = compileShaders(staleShaders);
-    printf("shadercook: %zu cooked, %zu up to date, %u failed\n", staleShaders.size() - failedCount,
-           shaders.size() - staleShaders.size(), failedCount);
-    return ok && (failedCount == 0u);
+    result.failedCount = compileShaders(staleShaders);
+    result.cookedCount = static_cast<u32>(staleShaders.size()) - result.failedCount;
+    result.upToDateCount = static_cast<u32>(shaders.size() - staleShaders.size());
+    result.ok = ok && (result.failedCount == 0u);
+    collectDependencyDirs(shaders, &result.watchDirs);
+    return result;
 }
 
-static bool collectSourceFiles(const std::string &sourceDir, std::vector<fs::path> *pOutFiles)
+void shaderPrintBatchResult(const ShaderBatchResult &result)
 {
+    printf("shadercook: %u cooked, %u up to date, %u failed\n", result.cookedCount, result.upToDateCount,
+           result.failedCount);
+    fflush(stdout);
+}
+
+static bool collectSources(const std::string &sourceDir, std::vector<fs::path> *pOutFiles,
+                           std::vector<std::string> *pOutDirs)
+{
+    pOutDirs->push_back(sourceDir);
+
     std::error_code error;
     fs::recursive_directory_iterator it(sourceDir, error);
     while (!error && (it != fs::recursive_directory_iterator()))
     {
-        if (it->path().extension() == ".slang")
+        std::error_code typeError;
+        if (it->is_directory(typeError))
+        {
+            pOutDirs->push_back(it->path().string());
+        }
+        else if (it->path().extension() == ".slang")
         {
             pOutFiles->push_back(it->path());
         }
@@ -346,4 +367,23 @@ static void compileWorker(const std::vector<ShaderCompileDesc> *pShaders, std::a
         fs::last_write_time(shader.outputPath, startTime, error);
         printf("Cooked %s\n", shader.outputPath.c_str());
     }
+}
+
+static void collectDependencyDirs(const std::vector<ShaderCompileDesc> &shaders, std::vector<std::string> *pOutDirs)
+{
+    for (const ShaderCompileDesc &shader : shaders)
+    {
+        // A shader that never compiled has no depfile yet.
+        std::error_code error;
+        if (!fs::exists(shader.depfilePath, error))
+        {
+            continue;
+        }
+        for (const std::string &dependency : readDependencies(shader))
+        {
+            pOutDirs->push_back(fs::path(dependency).parent_path().string());
+        }
+    }
+    std::sort(pOutDirs->begin(), pOutDirs->end());
+    pOutDirs->erase(std::unique(pOutDirs->begin(), pOutDirs->end()), pOutDirs->end());
 }

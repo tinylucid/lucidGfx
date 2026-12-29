@@ -1,6 +1,7 @@
 #include "common/kitchenIo.h"
 #include "shadercook/shaderBatch.h"
 #include "shadercook/shaderCompile.h"
+#include "shadercook/shaderWatch.h"
 
 #include <stdio.h>
 
@@ -18,7 +19,8 @@ static constexpr const char *DefaultSlangcPath = "slangc";
 
 int main(int argc, char **ppArgv)
 {
-    const bool ok = kitchenHasArgFlag(argc, ppArgv, "--all") ? cookAll(argc, ppArgv) : cookSingle(argc, ppArgv);
+    const bool isBatch = kitchenHasArgFlag(argc, ppArgv, "--all") || kitchenHasArgFlag(argc, ppArgv, "--watch");
+    const bool ok = isBatch ? cookAll(argc, ppArgv) : cookSingle(argc, ppArgv);
     return ok ? 0 : 1;
 }
 
@@ -31,7 +33,17 @@ static bool cookAll(int argc, char **ppArgv)
     desc.slangcPath = getArgValue(argc, ppArgv, "--slangc", DefaultSlangcPath);
     desc.debugInfo = kitchenHasArgFlag(argc, ppArgv, "--debug");
     desc.force = kitchenHasArgFlag(argc, ppArgv, "--force");
-    return shaderCookAll(desc);
+    if (kitchenHasArgFlag(argc, ppArgv, "--watch"))
+    {
+        return shaderWatch(desc);
+    }
+
+    const ShaderBatchResult result = shaderCookAll(desc);
+    if (result.hasScannedSources)
+    {
+        shaderPrintBatchResult(result);
+    }
+    return result.ok;
 }
 
 static bool cookSingle(int argc, char **ppArgv)
@@ -71,7 +83,7 @@ static const char *getArgValue(int argc, char **ppArgv, const char *pFlag, const
 static void printUsage()
 {
     fprintf(stderr,
-            "Usage: shadercook --all [--source-dir <dir>] [--output-dir <dir>] [-I <includeDir>] "
+            "Usage: shadercook <--all|--watch> [--source-dir <dir>] [--output-dir <dir>] [-I <includeDir>] "
             "[--slangc <path>] [--force] [--debug]\n"
             "       shadercook --input <file.slang> --output <file.shdr> "
             "--stage <vertex|mesh|fragment|compute> --entry <name> "

@@ -39,6 +39,7 @@ add_executable(shadercook
     shadercook/main.cpp
     shadercook/shaderBatch.cpp
     shadercook/shaderCompile.cpp
+    shadercook/shaderWatch.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(shadercook PRIVATE
