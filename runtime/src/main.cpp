@@ -1,5 +1,6 @@
 #include "runtime/src/gfx.h"
 #include "runtime/src/meshPass.h"
+#include "runtime/src/orbitCamera.h"
 #include "runtime/src/platform.h"
 #include "runtime/src/stringUtil.h"
 
@@ -144,8 +145,13 @@ struct App
     FramePaceMode paceMode = FramePaceMode::Vsync;
     u64 submittedFrameCount = 0u;
     u64 nextFrameNs = 0u;
-    u64 startTimeNs = 0u;
     bool hasMesh = false;
+
+    OrbitCamera camera{};
+    OrbitCameraLens cameraLens{};
+    MeshPassInstance meshInstances[MeshPassMaxInstances]{};
+    f64 turntableAngle = 0.0;
+    u64 lastSceneUpdateNs = 0u;
 
 #if defined(LUCID_DEBUG)
     DebugOverlay debugOverlay{};
@@ -165,10 +171,12 @@ static bool loadShaderPair(ShaderSet shaderSet, ShaderArena *pArena, ShaderPair 
 static bool loadShaderStage(const char *pFileName, ShaderArena *pArena, GfxShaderStage *pOutStage);
 static void destroyApp(App *pApp);
 static void updatePaceMode(App *pApp);
+static void updateScene(App *pApp);
+static f32 layoutMeshes(App *pApp, f32 aspect);
 static GfxResult renderFrame(App *pApp, bool *pOutPresented);
 static bool resizeDepthTarget(App *pApp, glm::uvec2 extent);
 static void waitForSubmittedFrames(const App *pApp);
-static void drawMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent);
+static void drawMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex);
 static void paceFrame(App *pApp, bool wasPresented);
 
 #if defined(LUCID_DEBUG)
@@ -243,7 +251,7 @@ static bool createApp(App *pApp, const MeshList &meshList)
     }
 
     pApp->nextFrameNs = platformGetTimeNs();
-    pApp->startTimeNs = pApp->nextFrameNs;
+    pApp->lastSceneUpdateNs = pApp->nextFrameNs;
 #if defined(LUCID_DEBUG)
     pApp->stats.lastFrameStartNs = pApp->nextFrameNs;
     pApp->stats.fpsWindowStartNs = pApp->nextFrameNs;
@@ -411,6 +419,78 @@ static void updatePaceMode(App *pApp)
     }
 }
 
+static void updateScene(App *pApp)
+{
+    const u64 nowNs = platformGetTimeNs();
+    const f64 deltaSeconds = static_cast<f64>(nowNs - pApp->lastSceneUpdateNs) / static_cast<f64>(NanosPerSecond);
+    pApp->lastSceneUpdateNs = nowNs;
+
+    const glm::uvec2 extent = platformGetNativeWindow(&pApp->window).extent;
+    if (!pApp->hasMesh || (extent.x == 0u) || (extent.y == 0u))
+    {
+        return;
+    }
+
+    if (!pApp->camera.isUserControlled)
+    {
+        pApp->turntableAngle = glm::mod(pApp->turntableAngle + (deltaSeconds * TurntableRadiansPerSecond),
+                                        glm::two_pi<f64>());
+    }
+
+    const glm::vec2 viewExtent = glm::vec2(extent);
+    pApp->cameraLens.verticalFov = VerticalFovRadians;
+    pApp->cameraLens.viewExtent = viewExtent;
+    pApp->cameraLens.fitDistance = layoutMeshes(pApp, viewExtent.x / viewExtent.y);
+
+    const PlatformInputState input = platformGetInputState(&pApp->window);
+    OrbitCameraInput cameraInput{};
+    cameraInput.pointerPos = input.pointerPos;
+    cameraInput.scrollDelta = input.scrollDelta;
+    cameraInput.rotateHeld = input.leftButtonDown;
+    cameraInput.panHeld = input.rightButtonDown || input.middleButtonDown;
+    cameraInput.resetPressed = input.cameraResetPressed;
+    orbitCameraUpdate(&pApp->camera, pApp->cameraLens, cameraInput);
+}
+
+// Lines the meshes up side by side, each turned around its vertical axis. Returns the distance that fits them all.
+static f32 layoutMeshes(App *pApp, f32 aspect)
+{
+    const f32 angle = static_cast<f32>(pApp->turntableAngle);
+    const f32 sinAngle = glm::sin(angle);
+    const f32 cosAngle = glm::cos(angle);
+    const glm::mat3 rotation(glm::vec3(cosAngle, 0.0f, -sinAngle),
+                             glm::vec3(0.0f, 1.0f, 0.0f),
+                             glm::vec3(sinAngle, 0.0f, cosAngle));
+
+    const MeshPass &meshPass = pApp->meshPass;
+    f32 totalWidth = 0.0f;
+    for (u32 i = 0u; i < meshPass.meshCount; i += 1u)
+    {
+        totalWidth += meshPass.meshes[i].boundsRadius * 2.0f;
+    }
+
+    // Each bounding sphere must fit inside the horizontal and vertical field of view.
+    const f32 halfFovY = VerticalFovRadians * 0.5f;
+    const f32 halfFovX = glm::atan(glm::tan(halfFovY) * aspect);
+    f32 leftEdge = totalWidth * -0.5f;
+    f32 fitDistance = 0.0f;
+    for (u32 i = 0u; i < meshPass.meshCount; i += 1u)
+    {
+        const MeshPassMesh &mesh = meshPass.meshes[i];
+        const f32 centerX = leftEdge + mesh.boundsRadius;
+        leftEdge += mesh.boundsRadius * 2.0f;
+        const f32 distanceX = (mesh.boundsRadius / glm::sin(halfFovX)) + (glm::abs(centerX) / glm::tan(halfFovX));
+        const f32 distanceY = mesh.boundsRadius / glm::sin(halfFovY);
+        fitDistance = glm::max(fitDistance, glm::max(distanceX, distanceY));
+
+        MeshPassInstance *pInstance = &pApp->meshInstances[i];
+        pInstance->position = glm::dvec3(glm::vec3(centerX, 0.0f, 0.0f) - (rotation * mesh.boundsCenter));
+        pInstance->rotation = rotation;
+        pInstance->meshIndex = i;
+    }
+    return fitDistance;
+}
+
 static GfxResult renderFrame(App *pApp, bool *pOutPresented)
 {
     *pOutPresented = false;
@@ -478,7 +558,7 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
     gfxBeginRendering(pCommands, &renderingDesc);
     if (pApp->hasMesh)
     {
-        drawMeshes(pApp, pCommands, slotIndex, frame.extent);
+        drawMeshes(pApp, pCommands, slotIndex);
     }
     else
     {
@@ -541,60 +621,15 @@ static void waitForSubmittedFrames(const App *pApp)
     gfxWaitTimeline(lastFrame);
 }
 
-// Lines the meshes up side by side, frames them all and spins each around its vertical axis.
-static void drawMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent)
+static void drawMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex)
 {
-    const f64 elapsedSeconds = static_cast<f64>(platformGetTimeNs() - pApp->startTimeNs) /
-                               static_cast<f64>(NanosPerSecond);
-    const f32 angle = static_cast<f32>(glm::mod(elapsedSeconds * TurntableRadiansPerSecond, 2.0 * glm::pi<f64>()));
-    const f32 sinAngle = glm::sin(angle);
-    const f32 cosAngle = glm::cos(angle);
-    const glm::mat3 rotation(glm::vec3(cosAngle, 0.0f, -sinAngle),
-                             glm::vec3(0.0f, 1.0f, 0.0f),
-                             glm::vec3(sinAngle, 0.0f, cosAngle));
-
-    const f32 aspect = static_cast<f32>(extent.x) / static_cast<f32>(extent.y);
-    const f32 tanHalfFovY = glm::tan(VerticalFovRadians * 0.5f);
-    const f32 halfFovY = VerticalFovRadians * 0.5f;
-    const f32 halfFovX = glm::atan(tanHalfFovY * aspect);
-
-    const MeshPass &meshPass = pApp->meshPass;
-    f32 totalWidth = 0.0f;
-    for (u32 i = 0u; i < meshPass.meshCount; i += 1u)
-    {
-        totalWidth += meshPass.meshes[i].boundsRadius * 2.0f;
-    }
-
-    // Each bounding sphere must fit inside the horizontal and vertical field of view.
-    MeshPassInstance instances[MeshPassMaxMeshes];
-    f32 leftEdge = totalWidth * -0.5f;
-    f32 distance = 0.0f;
-    for (u32 i = 0u; i < meshPass.meshCount; i += 1u)
-    {
-        const MeshPassMesh &mesh = meshPass.meshes[i];
-        const f32 centerX = leftEdge + mesh.boundsRadius;
-        leftEdge += mesh.boundsRadius * 2.0f;
-        const f32 distanceX = (mesh.boundsRadius / glm::sin(halfFovX)) + (glm::abs(centerX) / glm::tan(halfFovX));
-        const f32 distanceY = mesh.boundsRadius / glm::sin(halfFovY);
-        distance = glm::max(distance, glm::max(distanceX, distanceY));
-
-        instances[i].position = glm::dvec3(glm::vec3(centerX, 0.0f, 0.0f) - (rotation * mesh.boundsCenter));
-        instances[i].rotation = rotation;
-        instances[i].meshIndex = i;
-    }
-
-    // Reverse-Z projection with an infinite far plane; the camera looks along -Z and +Y points up on screen.
-    glm::mat4 relativeToClip(0.0f);
-    relativeToClip[0][0] = 1.0f / (tanHalfFovY * aspect);
-    relativeToClip[1][1] = -1.0f / tanHalfFovY;
-    relativeToClip[2][3] = -1.0f;
-    relativeToClip[3][2] = distance * 0.01f;
+    const OrbitCameraView view = orbitCameraGetView(pApp->camera, pApp->cameraLens);
 
     MeshPassDrawDesc drawDesc{};
-    drawDesc.cameraPosition = glm::dvec3(0.0, 0.0, static_cast<f64>(distance));
-    drawDesc.relativeToClip = relativeToClip;
-    drawDesc.pInstances = instances;
-    drawDesc.instanceCount = meshPass.meshCount;
+    drawDesc.cameraPosition = view.position;
+    drawDesc.relativeToClip = view.relativeToClip;
+    drawDesc.pInstances = pApp->meshInstances;
+    drawDesc.instanceCount = pApp->meshPass.meshCount;
     drawDesc.frameSlot = slotIndex;
     meshPassDraw(&pApp->meshPass, pCommands, &drawDesc);
 }
@@ -817,6 +852,7 @@ int main(int argc, char **ppArgv)
         updateShaderReload(&app);
 #endif
         updatePaceMode(&app);
+        updateScene(&app);
 
         bool wasPresented = false;
         result = renderFrame(&app, &wasPresented);

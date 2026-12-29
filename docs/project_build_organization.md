@@ -26,7 +26,7 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 ├── shaders/                    # .slang sources & shared .slang headers (tracked in git)
 ├── runtime/                    # Vulkan 1.4 engine (strict cpp_coding_specification, zero STL/kitchen deps)
 │   ├── CMakeLists.txt
-│   └── src/                    # gfx*, platform*, meshPass*, debugOverlay*, stringUtil* modules; io* (Phase 3)
+│   └── src/                    # gfx*, platform*, meshPass*, orbitCamera*, debugOverlay*, stringUtil* modules; io* (Phase 3)
 ├── kitchen/                    # Offline asset manager & modular CLI cookers
 │   ├── CMakeLists.txt
 │   ├── common/                 # Binary blob writer, depfile emitter, xxHash3/BLAKE3
@@ -81,6 +81,8 @@ Cook meshes and run them. Several meshes are shown side by side. Without argumen
 build/all-release/bin/meshcook --input assets/objs/NYMPH.OBJ --output cooked/nymph.meshbin
 build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...]
 ```
+
+Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both.
 
 Debug builds of `lucid_runtime` pick up recooked shaders while running. After changing `shared/gpuAbi.h`, rebuild and restart the runtime as well: its C++ structs would no longer match the reloaded shaders.
 

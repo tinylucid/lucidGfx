@@ -521,6 +521,10 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
 
     const MetricRow hints[] =
     {
+        { "ORBIT: ", "DRAG", greenKeyColor },
+        { "PAN: ", "RIGHT DRAG", greenKeyColor },
+        { "ZOOM: ", "SCROLL", greenKeyColor },
+        { "RESET VIEW: ", "R", greenKeyColor },
         { "PRESENT MODE: ", "V", greenKeyColor },
         { "QUIT: ", "ESC", greenKeyColor }
     };

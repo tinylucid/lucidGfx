@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/input-event-codes.h>
 #include <poll.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
@@ -25,6 +26,8 @@ static void releaseKeyboard(PlatformWindow *pWindow);
 static void releasePointer(PlatformWindow *pWindow);
 static void releaseXkbState(PlatformWindow *pWindow);
 static void updateSurfaceGeometry(PlatformWindow *pWindow);
+static void setPointerPos(PlatformWindow *pWindow, wl_fixed_t surfaceX, wl_fixed_t surfaceY);
+static void releasePointerButtons(PlatformWindow *pWindow);
 static bool failDisplayConnection(PlatformWindow *pWindow);
 static const inotify_event *asInotifyEvent(const u8 *pBytes);
 
@@ -219,6 +222,20 @@ static void updateSurfaceGeometry(PlatformWindow *pWindow)
     pWindow->extent = pWindow->logicalExtent * pWindow->bufferScale;
 }
 
+static void setPointerPos(PlatformWindow *pWindow, wl_fixed_t surfaceX, wl_fixed_t surfaceY)
+{
+    const glm::vec2 logicalPos(static_cast<f32>(wl_fixed_to_double(surfaceX)),
+                               static_cast<f32>(wl_fixed_to_double(surfaceY)));
+    pWindow->input.pointerPos = logicalPos * static_cast<f32>(pWindow->bufferScale);
+}
+
+static void releasePointerButtons(PlatformWindow *pWindow)
+{
+    pWindow->input.leftButtonDown = false;
+    pWindow->input.middleButtonDown = false;
+    pWindow->input.rightButtonDown = false;
+}
+
 static void onSurfaceEnter(void *pData, wl_surface *pSurface, wl_output *pOutput)
 {
 }
@@ -385,6 +402,13 @@ static void onKeyboardKey(void *pData, wl_keyboard *pKeyboard, u32 serial, u32 t
             pWindow->input.vsyncTogglePressed = true;
         }
     }
+    else if ((keysym == XKB_KEY_r) || (keysym == XKB_KEY_R))
+    {
+        if (isPressed)
+        {
+            pWindow->input.cameraResetPressed = true;
+        }
+    }
 }
 
 static void onKeyboardModifiers(void *pData, wl_keyboard *pKeyboard, u32 serial,
@@ -406,33 +430,47 @@ static void onPointerEnter(void *pData, wl_pointer *pPointer, u32 serial, wl_sur
 {
     PlatformWindow *pWindow = asWindow(pData);
     pWindow->input.pointerInside = true;
-    pWindow->input.pointerPos = glm::vec2(
-        static_cast<f32>(wl_fixed_to_double(surfaceX)),
-        static_cast<f32>(wl_fixed_to_double(surfaceY))
-    );
+    setPointerPos(pWindow, surfaceX, surfaceY);
 }
 
 static void onPointerLeave(void *pData, wl_pointer *pPointer, u32 serial, wl_surface *pSurface)
 {
     PlatformWindow *pWindow = asWindow(pData);
     pWindow->input.pointerInside = false;
+    releasePointerButtons(pWindow);
 }
 
 static void onPointerMotion(void *pData, wl_pointer *pPointer, u32 timeMs, wl_fixed_t surfaceX, wl_fixed_t surfaceY)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    pWindow->input.pointerPos = glm::vec2(
-        static_cast<f32>(wl_fixed_to_double(surfaceX)),
-        static_cast<f32>(wl_fixed_to_double(surfaceY))
-    );
+    setPointerPos(pWindow, surfaceX, surfaceY);
 }
 
 static void onPointerButton(void *pData, wl_pointer *pPointer, u32 serial, u32 timeMs, u32 button, u32 state)
 {
+    PlatformWindow *pWindow = asWindow(pData);
+    const bool isPressed = (state == WL_POINTER_BUTTON_STATE_PRESSED);
+    if (button == BTN_LEFT)
+    {
+        pWindow->input.leftButtonDown = isPressed;
+    }
+    else if (button == BTN_MIDDLE)
+    {
+        pWindow->input.middleButtonDown = isPressed;
+    }
+    else if (button == BTN_RIGHT)
+    {
+        pWindow->input.rightButtonDown = isPressed;
+    }
 }
 
 static void onPointerAxis(void *pData, wl_pointer *pPointer, u32 timeMs, u32 axis, wl_fixed_t value)
 {
+    PlatformWindow *pWindow = asWindow(pData);
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
+    {
+        pWindow->input.scrollDelta += static_cast<f32>(wl_fixed_to_double(value));
+    }
 }
 
 static void onPointerFrame(void *pData, wl_pointer *pPointer)
@@ -744,6 +782,8 @@ bool platformPumpEvents(PlatformWindow *pWindow)
     }
 
     pWindow->input.vsyncTogglePressed = false;
+    pWindow->input.cameraResetPressed = false;
+    pWindow->input.scrollDelta = 0.0f;
 
     while (wl_display_prepare_read(pWindow->pDisplay) != 0)
     {

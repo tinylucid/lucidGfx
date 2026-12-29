@@ -23,11 +23,15 @@ struct PlatformNativeWindow
 
 struct PlatformInputState
 {
-    glm::vec2 pointerPos;
+    glm::vec2 pointerPos; // Physical pixels, like the window extent.
+    f32 scrollDelta;      // Since the last pump; positive scrolls down. One wheel notch is about 15.
+    bool leftButtonDown;
+    bool middleButtonDown;
+    bool rightButtonDown;
+    bool pointerInside;
     bool escapePressed;
     bool vsyncTogglePressed;
-    bool pointerInside;
-    bool reserved;
+    bool cameraResetPressed;
 };
 
 enum class PlatformResult : u32
