@@ -48,9 +48,10 @@ constexpr u32 AssetMagicShdr = 0x52444853u; // 'SHDR'
 constexpr u32 AssetMagicMesh = 0x4853454Du; // 'MESH'
 
 constexpr u32 AssetFormatVersionShdr = 2u;
-constexpr u32 AssetFormatVersionMesh = 1u;
+constexpr u32 AssetFormatVersionMesh = 2u;
 
 constexpr u32 AssetDiskAlignmentBytes = 4096u;
+constexpr u32 AssetGpuAlignmentBytes = 16u;
 constexpr u32 AssetEntryPointMaxBytes = 64u;
 
 enum class AssetShaderStage : u32
@@ -90,6 +91,8 @@ struct alignas(16) AssetShaderHeader
 
 static_assert(sizeof(AssetShaderHeader) == 128u, "AssetShaderHeader must be 128 bytes.");
 
+// Section offsets are relative to the start of the file and aligned to AssetGpuAlignmentBytes. The payload is
+// contiguous, so it can be uploaded with a single copy.
 struct alignas(16) AssetMeshHeader
 {
     AssetBlobHeader blob;
@@ -99,7 +102,7 @@ struct alignas(16) AssetMeshHeader
     u64 meshletsOffsetBytes;
     u32 vertexCount;
     u32 meshletVertexCount;
-    u32 meshletTriangleByteCount;
+    u32 meshletTriangleCount;
     u32 meshletCount;
     float boundsCenter[3];
     float boundsRadius;

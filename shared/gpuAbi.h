@@ -2,12 +2,18 @@
 
 #if defined(__SLANG__)
     #define GPU_ALIGN(n)
+    #define GPU_CONSTEXPR static const
     typedef uint u32;
     typedef uint64_t u64;
 #else // CPU
     #include "shared/baseTypes.h"
     #define GPU_ALIGN(n) alignas(n)
+    #define GPU_CONSTEXPR constexpr
 #endif
+
+
+GPU_CONSTEXPR u32 GpuMeshletMaxVertices = 64u;
+GPU_CONSTEXPR u32 GpuMeshletMaxTriangles = 124u;
 
 
 // 32 bytes: uv packed into w lanes for two 16-byte loads.
@@ -24,6 +30,8 @@ struct GPU_ALIGN(16) GpuVertex
 };
 
 // 32 bytes: counts and normal cone bit-packed to avoid 8-bit storage extensions.
+// vertexOffset and triangleOffset index the meshlet vertex (u32) and packed triangle (u32) arrays.
+// coneAxisAndCutoff holds snorm8 axis xyz in bits 0..23 and snorm8 cutoff in bits 24..31 (decode with value / 127).
 struct GPU_ALIGN(16) GpuMeshlet
 {
     float boundsCenterX;
@@ -35,6 +43,32 @@ struct GPU_ALIGN(16) GpuMeshlet
     u32 vertexAndTriCount;
     u32 coneAxisAndCutoff;
 };
+
+inline u32 gpuPackMeshletCounts(u32 vertexCount, u32 triangleCount)
+{
+    return vertexCount | (triangleCount << 16u);
+}
+
+inline u32 gpuGetMeshletVertexCount(u32 vertexAndTriCount)
+{
+    return vertexAndTriCount & 0xFFFFu;
+}
+
+inline u32 gpuGetMeshletTriangleCount(u32 vertexAndTriCount)
+{
+    return vertexAndTriCount >> 16u;
+}
+
+// Meshlet-local vertex indices, one byte per corner.
+inline u32 gpuPackMeshletTriangle(u32 index0, u32 index1, u32 index2)
+{
+    return index0 | (index1 << 8u) | (index2 << 16u);
+}
+
+inline u32 gpuGetMeshletTriangleIndex(u32 packedTriangle, u32 corner)
+{
+    return (packedTriangle >> (corner * 8u)) & 0xFFu;
+}
 
 // 32 bytes: two entries per 64-byte cache line.
 struct GPU_ALIGN(16) GpuVisibleCluster

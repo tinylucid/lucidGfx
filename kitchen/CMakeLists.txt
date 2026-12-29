@@ -52,6 +52,8 @@ target_compile_options(shadercook PRIVATE -Wall -Wextra)
 # Phase 1 CLI: .obj + meshoptimizer -> .meshbin
 add_executable(meshcook
     meshcook/main.cpp
+    meshcook/meshletBuild.cpp
+    meshcook/objImport.cpp
 )
 target_link_libraries(meshcook PRIVATE
     lucid_shared

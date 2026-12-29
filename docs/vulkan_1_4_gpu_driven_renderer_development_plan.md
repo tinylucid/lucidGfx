@@ -38,7 +38,7 @@
 
 * \[ \] Build `shadercook`: invokes `slangc` with `-depfile` and `-reflection-json`, strips JSON into a tiny binary header (stage, entry point, `[numthreads]`, push size), and prepends it to the SPIR-V bytecode (`.shdr`).
 
-* \[ \] Build `meshcook`: reads `.obj` (`fast_obj`), builds meshlets via `meshoptimizer`, and writes a flat, aligned `.meshbin` (meshlet headers, bounds, vertices, micro-indices).
+* \[x\] Build `meshcook`: reads `.obj` (`fast_obj`), builds meshlets via `meshoptimizer` (64 vertices / 124 triangles), and writes a flat, 16-byte aligned `.meshbin` (meshlet headers, bounds, vertices, meshlet vertex indices, and triangles packed as one `u32` each to avoid 8-bit storage). Smooth normals are generated when the source has none.
 
 * \[ \] Wire a simple `Makefile` / `build.ninja` + file watcher (`entr` / `watchexec` / tiny `inotify` loop) to auto-compile `.slang` $\rightarrow$ `.shdr` via atomic temp-file `rename()`.
 
