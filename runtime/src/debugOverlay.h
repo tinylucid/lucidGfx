@@ -11,7 +11,8 @@ struct DebugOverlayMetrics
 {
     const char *pGpuName;
     u64 fps;
-    u64 cpuFrameNs;
+    u64 frameIntervalNs;
+    u64 cpuWorkNs;
     u64 gpuFrameNs;
     u64 frameIndex;
     u32 width;

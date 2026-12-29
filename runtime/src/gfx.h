@@ -206,7 +206,6 @@ void gfxDestroyDevice(GfxDevice *pDevice);
 [[nodiscard]] GfxUint2 gfxGetDrawableExtent(GfxDevice *pDevice, const PlatformNativeWindow *pNativeWindow);
 [[nodiscard]] u32 gfxGetSwapchainImageCount(const GfxDevice *pDevice);
 [[nodiscard]] GfxResult gfxSetPresentMode(GfxDevice *pDevice, GfxPresentMode mode);
-[[nodiscard]] GfxResult gfxSetSwapchainVsync(GfxDevice *pDevice, bool enabled);
 void gfxWaitIdle(GfxDevice *pDevice);
 
 [[nodiscard]] GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType memoryType);
@@ -228,7 +227,7 @@ void gfxResetCommandPool(GfxCommandPool *pPool);
 void gfxEndCommands(GfxCommandBuffer *pCommands);
 
 [[nodiscard]] GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWindow *pNativeWindow);
-void gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc);
+[[nodiscard]] bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc);
 
 void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDesc);
 void gfxEndRendering(GfxCommandBuffer *pCommands);

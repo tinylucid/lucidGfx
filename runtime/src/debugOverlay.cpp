@@ -413,9 +413,14 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
     fpsValue[0] = '\0';
     appendUint(fpsValue, 0u, static_cast<u32>(ARRAY_COUNT(fpsValue)), pMetrics->fps);
 
+    char frameValue[32];
+    frameValue[0] = '\0';
+    u32 pos = appendMsFromNs(frameValue, 0u, static_cast<u32>(ARRAY_COUNT(frameValue)), pMetrics->frameIntervalNs);
+    appendStr(frameValue, pos, static_cast<u32>(ARRAY_COUNT(frameValue)), " ms");
+
     char cpuValue[32];
     cpuValue[0] = '\0';
-    u32 pos = appendMsFromNs(cpuValue, 0u, static_cast<u32>(ARRAY_COUNT(cpuValue)), pMetrics->cpuFrameNs);
+    pos = appendMsFromNs(cpuValue, 0u, static_cast<u32>(ARRAY_COUNT(cpuValue)), pMetrics->cpuWorkNs);
     appendStr(cpuValue, pos, static_cast<u32>(ARRAY_COUNT(cpuValue)), " ms");
 
     char gpuTimeValue[32];
@@ -449,22 +454,30 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
     frmValue[0] = '\0';
     appendUint(frmValue, 0u, static_cast<u32>(ARRAY_COUNT(frmValue)), pMetrics->frameIndex);
 
+    // Colors are packed 0xAABBGGRR.
+    const u32 bgColor = 0xC818120Cu;
+    const u32 greenKeyColor = 0xFF00FF00u;   // #00FF00
+    const u32 magentaKeyColor = 0xFFFF00FFu; // #FF00FF
+    const u32 valueColor = 0xFFF2ECE6u;
+
     struct MetricRow
     {
         const char *pKey;
         const char *pValue;
+        u32 keyColor;
     };
 
     const MetricRow rows[] =
     {
-        { "DEVICE: ", gpuValue },
-        { "FPS: ", fpsValue },
-        { "CPU: ", cpuValue },
-        { "GPU: ", gpuTimeValue },
-        { "RES: ", resValue },
-        { "MODE: ", modeValue },
-        { "SWP: ", swpValue },
-        { "FRM: ", frmValue }
+        { "DEVICE: ", gpuValue, greenKeyColor },
+        { "FPS: ", fpsValue, greenKeyColor },
+        { "FRAME: ", frameValue, magentaKeyColor },
+        { "CPU: ", cpuValue, greenKeyColor },
+        { "GPU: ", gpuTimeValue, magentaKeyColor },
+        { "RES: ", resValue, greenKeyColor },
+        { "MODE: ", modeValue, greenKeyColor },
+        { "SWP: ", swpValue, greenKeyColor },
+        { "FRM: ", frmValue, greenKeyColor }
     };
     const u32 rowCount = static_cast<u32>(ARRAY_COUNT(rows));
 
@@ -489,11 +502,6 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
     const f32 boxW = (static_cast<f32>(maxChars) * charAdvance) + (padX * 2.0f);
     const f32 boxH = (static_cast<f32>(rowCount) * lineStep) + (padY * 2.0f) - (2.0f * scale);
 
-    // Colors are packed 0xAABBGGRR.
-    const u32 bgColor = 0xC818120Cu;
-    const u32 keyColor = 0xFF00FF00u;   // #00FF00
-    const u32 valueColor = 0xFFF2ECE6u;
-
     debugOverlayAddRect(pOverlay, originX, originY, boxW, boxH, bgColor);
 
     const f32 textX = originX + padX;
@@ -501,7 +509,7 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
     for (u32 i = 0u; i < rowCount; i += 1u)
     {
         const u32 keyLen = getTextLength(rows[i].pKey);
-        debugOverlayAddText(pOverlay, textX, textY, scale, keyColor, rows[i].pKey);
+        debugOverlayAddText(pOverlay, textX, textY, scale, rows[i].keyColor, rows[i].pKey);
         debugOverlayAddText(pOverlay, textX + (static_cast<f32>(keyLen) * charAdvance),
                             textY, scale, valueColor, rows[i].pValue);
         textY += lineStep;
@@ -509,8 +517,8 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
 
     const MetricRow hints[] =
     {
-        { "PRESENT MODE: ", "V" },
-        { "QUIT: ", "ESC" }
+        { "PRESENT MODE: ", "V", greenKeyColor },
+        { "QUIT: ", "ESC", greenKeyColor }
     };
     const u32 hintCount = static_cast<u32>(ARRAY_COUNT(hints));
     const f32 hintPadX = 16.0f;
@@ -527,7 +535,7 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
     {
         const u32 keyLen = getTextLength(hints[i].pKey);
         const u32 valueLen = getTextLength(hints[i].pValue);
-        debugOverlayAddText(pOverlay, hintX, hintY, scale, keyColor, hints[i].pKey);
+        debugOverlayAddText(pOverlay, hintX, hintY, scale, hints[i].keyColor, hints[i].pKey);
         hintX += static_cast<f32>(keyLen) * charAdvance;
         debugOverlayAddText(pOverlay, hintX, hintY, scale, valueColor, hints[i].pValue);
         hintX += (static_cast<f32>(valueLen) * charAdvance) + hintGapX;

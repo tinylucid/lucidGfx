@@ -314,9 +314,11 @@ static void onKeyboardKeymap(void *pData, wl_keyboard *pKeyboard, u32 format, i3
     }
 
     const char *pKeymapText = static_cast<const char*>(pMapped);
-    xkb_keymap *pKeymap = xkb_keymap_new_from_string(
+    const usize keymapLength = strnlen(pKeymapText, static_cast<usize>(size));
+    xkb_keymap *pKeymap = xkb_keymap_new_from_buffer(
         pWindow->pXkbContext,
         pKeymapText,
+        keymapLength,
         XKB_KEYMAP_FORMAT_TEXT_V1,
         XKB_KEYMAP_COMPILE_NO_FLAGS
     );

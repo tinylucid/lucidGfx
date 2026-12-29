@@ -12,7 +12,12 @@ static constexpr u32 FramesInFlight = 2u;
 static constexpr u64 NanosPerSecond = 1000000000ull;
 static constexpr u64 MailboxTargetFps = 144ull;
 static constexpr u64 TargetFrameNs = NanosPerSecond / MailboxTargetFps;
+static constexpr u64 MinimizedSleepNs = 16000000ull;
 static constexpr u64 ShaderArenaSizeBytes = 1024ull * 1024ull;
+
+#if defined(LUCID_DEBUG)
+static_assert(FramesInFlight <= DebugOverlayFrameSlots, "DebugOverlayFrameSlots must cover FramesInFlight.");
+#endif
 
 enum class FramePaceMode : u32
 {
@@ -265,7 +270,8 @@ int main()
     u64 fpsWindowStartNs = nextFrameNs;
     u64 fpsFrameCount = 0u;
     u64 lastPublishedFps = 0u;
-    u64 lastCpuFrameNs = 0u;
+    u64 lastFrameIntervalNs = 0u;
+    u64 lastCpuWorkNs = 0u;
     u64 lastGpuFrameNs = 0u;
 #endif
 
@@ -277,7 +283,7 @@ int main()
         (void)frameDeltaNs;
 
 #if defined(LUCID_DEBUG)
-        lastCpuFrameNs = frameDeltaNs;
+        lastFrameIntervalNs = frameDeltaNs;
 #endif
 
         const PlatformInputState input = platformGetInputState(&window);
@@ -315,6 +321,7 @@ int main()
         GfxCommandPool *pCommandPool = pCommandPools[slotIndex];
         gfxResetCommandPool(pCommandPool);
 
+        bool framePresented = false;
         GfxCommandBuffer *pCommands = gfxBeginCommands(pCommandPool);
         if (pCommands != nullptr)
         {
@@ -322,6 +329,7 @@ int main()
             if (frame.pRenderView != nullptr)
             {
 #if defined(LUCID_DEBUG)
+                const u64 cpuWorkStartNs = platformGetTimeNs();
                 gfxBeginGpuTimer(pCommands, slotIndex);
 #endif
                 GfxColorAttachment colorAttachment{};
@@ -346,7 +354,8 @@ int main()
                     DebugOverlayMetrics metrics{};
                     metrics.pGpuName = (pCaps != nullptr) ? pCaps->deviceName : "Unknown GPU";
                     metrics.fps = lastPublishedFps;
-                    metrics.cpuFrameNs = lastCpuFrameNs;
+                    metrics.frameIntervalNs = lastFrameIntervalNs;
+                    metrics.cpuWorkNs = lastCpuWorkNs;
                     metrics.gpuFrameNs = lastGpuFrameNs;
                     metrics.frameIndex = frameValue;
                     metrics.width = frame.extent.x;
@@ -372,7 +381,10 @@ int main()
                 submitDesc.commandCount = 1u;
                 submitDesc.completion.pSemaphore = pFrameTimeline;
                 submitDesc.completion.value = frameValue;
-                gfxSubmitAndPresent(pDevice, &submitDesc);
+                framePresented = gfxSubmitAndPresent(pDevice, &submitDesc);
+#if defined(LUCID_DEBUG)
+                lastCpuWorkNs = platformGetTimeNs() - cpuWorkStartNs;
+#endif
             }
             else
             {
@@ -380,7 +392,13 @@ int main()
             }
         }
 
-        if (paceMode == FramePaceMode::Mailbox144)
+        if (!framePresented)
+        {
+            const u64 idleNowNs = platformGetTimeNs();
+            platformSleepUntilNs(idleNowNs + MinimizedSleepNs);
+            nextFrameNs = platformGetTimeNs();
+        }
+        else if (paceMode == FramePaceMode::Mailbox144)
         {
             nextFrameNs += TargetFrameNs;
             const u64 afterFrameNs = platformGetTimeNs();
@@ -399,7 +417,10 @@ int main()
         }
 
 #if defined(LUCID_DEBUG)
-        fpsFrameCount += 1u;
+        if (framePresented)
+        {
+            fpsFrameCount += 1u;
+        }
         const u64 fpsNowNs = platformGetTimeNs();
         const u64 fpsElapsedNs = fpsNowNs - fpsWindowStartNs;
         if (fpsElapsedNs >= NanosPerSecond)

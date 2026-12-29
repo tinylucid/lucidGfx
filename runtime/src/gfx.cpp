@@ -9,6 +9,10 @@ static constexpr u32 MaxPresentContexts = 4u;
 static constexpr u32 MaxCommandBuffersPerPool = 8u;
 static constexpr u32 MaxColorAttachments = 8u;
 static constexpr u32 MaxTimestampSlots = 4u;
+static constexpr u32 MaxGpuHeaps = 64u;
+static constexpr u32 MaxTimelineSemaphores = 16u;
+static constexpr u32 MaxCommandPools = 16u;
+static constexpr u32 MaxPsos = 64u;
 static constexpr u32 MaxDeviceExtensions = 512u;
 static constexpr u32 MaxInstanceExtensions = 128u;
 static constexpr u32 MaxInstanceLayers = 64u;
@@ -38,6 +42,7 @@ struct GfxTimelineSemaphore
 {
     GfxDevice *pDevice = nullptr;
     VkSemaphore hSemaphore = VK_NULL_HANDLE;
+    bool inUse = false;
 };
 
 struct GfxGpuHeapOwner
@@ -47,6 +52,7 @@ struct GfxGpuHeapOwner
     VkDeviceMemory hMemory = VK_NULL_HANDLE;
     u64 sizeBytes = 0u;
     bool isMapped = false;
+    bool inUse = false;
 };
 
 struct GfxCommandBuffer
@@ -65,6 +71,7 @@ struct GfxCommandPool
     VkCommandPool hPool = VK_NULL_HANDLE;
     GfxCommandBuffer buffers[MaxCommandBuffersPerPool];
     u32 nextBufferIndex = 0u;
+    bool inUse = false;
 };
 
 struct GfxPso
@@ -78,6 +85,7 @@ struct GfxPso
     u32 colorTargetCount = 0u;
     u8 writeMasks[MaxColorAttachments];
     bool alphaBlends[MaxColorAttachments];
+    bool inUse = false;
 };
 
 struct GfxPresentContext
@@ -92,6 +100,8 @@ struct GfxRetiredSwapchain
     VkSwapchainKHR hSwapchain = VK_NULL_HANDLE;
     VkImageView hImageViews[MaxSwapchainImages];
     VkSemaphore hRenderFinished[MaxSwapchainImages];
+    VkFence hImagePresentFence[MaxSwapchainImages];
+    bool imagePresented[MaxSwapchainImages];
     u32 imageCount = 0u;
     u64 retireTimelineValue = 0u;
     u64 retireFrameIndex = 0u;
@@ -120,6 +130,8 @@ struct GfxSwapchain
     bool acquired = false;
     VkImage hImages[MaxSwapchainImages];
     VkSemaphore hRenderFinished[MaxSwapchainImages];
+    VkFence hImagePresentFence[MaxSwapchainImages];
+    bool imagePresented[MaxSwapchainImages];
     u64 imageLastSubmitValue[MaxSwapchainImages];
     GfxRenderView views[MaxSwapchainImages];
     GfxPresentContext contexts[MaxPresentContexts];
@@ -142,6 +154,7 @@ struct GfxDevice
     VkDevice hDevice = VK_NULL_HANDLE;
     VkQueue hQueue = VK_NULL_HANDLE;
     u32 queueFamilyIndex = 0u;
+    bool hasSwapchainMaintenance1 = false;
 
     GfxDeviceCaps caps{};
     GfxSwapchain swapchain{};
@@ -149,6 +162,11 @@ struct GfxDevice
     GfxUint2 activeRenderExtent{};
     VkQueryPool hTimestampQueryPool = VK_NULL_HANDLE;
     bool timestampValid[MaxTimestampSlots];
+
+    GfxGpuHeapOwner gpuHeapPool[MaxGpuHeaps];
+    GfxTimelineSemaphore timelinePool[MaxTimelineSemaphores];
+    GfxCommandPool commandPoolStorage[MaxCommandPools];
+    GfxPso psoPool[MaxPsos];
 };
 
 static bool stringsEqual(const char *pA, const char *pB)
@@ -306,6 +324,27 @@ static VkFormat toVkFormat(GfxFormat format)
     return VK_FORMAT_UNDEFINED;
 }
 
+static GfxFormat fromVkFormat(VkFormat format)
+{
+    switch (format)
+    {
+        case VK_FORMAT_B8G8R8A8_SRGB:
+            return GfxFormat::Bgra8Srgb;
+        case VK_FORMAT_B8G8R8A8_UNORM:
+            return GfxFormat::Bgra8Unorm;
+        case VK_FORMAT_R8G8B8A8_SRGB:
+            return GfxFormat::Rgba8Srgb;
+        case VK_FORMAT_R8G8B8A8_UNORM:
+            return GfxFormat::Rgba8Unorm;
+        case VK_FORMAT_D32_SFLOAT:
+            return GfxFormat::D32Float;
+        case VK_FORMAT_R32G32_UINT:
+            return GfxFormat::Rg32Uint;
+        default:
+            return GfxFormat::Undefined;
+    }
+}
+
 static VkAttachmentLoadOp toVkLoadOp(GfxLoadOp op)
 {
     switch (op)
@@ -334,14 +373,15 @@ static VkAttachmentStoreOp toVkStoreOp(GfxStoreOp op)
 
 static VkCullModeFlags toVkCullMode(GfxCullMode mode)
 {
+    // Front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, so CW faces are back and CCW faces are front.
     switch (mode)
     {
         case GfxCullMode::None:
             return VK_CULL_MODE_NONE;
         case GfxCullMode::Clockwise:
-            return VK_CULL_MODE_FRONT_BIT;
-        case GfxCullMode::CounterClockwise:
             return VK_CULL_MODE_BACK_BIT;
+        case GfxCullMode::CounterClockwise:
+            return VK_CULL_MODE_FRONT_BIT;
     }
     return VK_CULL_MODE_NONE;
 }
@@ -413,6 +453,12 @@ static void destroyRetiredSwapchain(GfxDevice *pDevice, GfxRetiredSwapchain *pRe
             vkDestroySemaphore(pDevice->hDevice, pRetired->hRenderFinished[i], nullptr);
             pRetired->hRenderFinished[i] = VK_NULL_HANDLE;
         }
+        if (pRetired->hImagePresentFence[i] != VK_NULL_HANDLE)
+        {
+            vkDestroyFence(pDevice->hDevice, pRetired->hImagePresentFence[i], nullptr);
+            pRetired->hImagePresentFence[i] = VK_NULL_HANDLE;
+        }
+        pRetired->imagePresented[i] = false;
     }
 
     if (pRetired->hSwapchain != VK_NULL_HANDLE)
@@ -427,9 +473,66 @@ static void destroyRetiredSwapchain(GfxDevice *pDevice, GfxRetiredSwapchain *pRe
     pRetired->inUse = false;
 }
 
+static bool isRetiredSwapchainComplete(const GfxDevice *pDevice, const GfxRetiredSwapchain *pRetired, u64 completedValue)
+{
+    if (completedValue < pRetired->retireTimelineValue)
+    {
+        return false;
+    }
+
+    if (pDevice->hasSwapchainMaintenance1)
+    {
+        for (u32 i = 0u; i < pRetired->imageCount; i += 1u)
+        {
+            if (pRetired->imagePresented[i] && (pRetired->hImagePresentFence[i] != VK_NULL_HANDLE))
+            {
+                if (vkGetFenceStatus(pDevice->hDevice, pRetired->hImagePresentFence[i]) != VK_SUCCESS)
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    return pDevice->swapchain.frameCounter >= (pRetired->retireFrameIndex + 2u);
+}
+
+static void waitRetiredSwapchain(GfxDevice *pDevice, const GfxRetiredSwapchain *pRetired)
+{
+    waitTimelineValueRaw(pDevice->hDevice, pDevice->swapchain.hPresentTimeline, pRetired->retireTimelineValue);
+
+    if (pDevice->hasSwapchainMaintenance1)
+    {
+        VkFence pendingFences[MaxSwapchainImages];
+        u32 pendingCount = 0u;
+        for (u32 i = 0u; i < pRetired->imageCount; i += 1u)
+        {
+            if (pRetired->imagePresented[i] && (pRetired->hImagePresentFence[i] != VK_NULL_HANDLE))
+            {
+                pendingFences[pendingCount] = pRetired->hImagePresentFence[i];
+                pendingCount += 1u;
+            }
+        }
+        if (pendingCount > 0u)
+        {
+            vkWaitForFences(pDevice->hDevice, pendingCount, pendingFences, VK_TRUE, 0xFFFFFFFFFFFFFFFFull);
+        }
+    }
+    else
+    {
+        vkDeviceWaitIdle(pDevice->hDevice);
+    }
+}
+
 static void collectRetiredSwapchains(GfxDevice *pDevice, bool forceWaitAll)
 {
     GfxSwapchain *pSwapchain = &pDevice->swapchain;
+    if (forceWaitAll && (pDevice->hDevice != VK_NULL_HANDLE))
+    {
+        vkDeviceWaitIdle(pDevice->hDevice);
+    }
+
     u64 completedValue = 0u;
     if (pSwapchain->hPresentTimeline != VK_NULL_HANDLE)
     {
@@ -444,9 +547,7 @@ static void collectRetiredSwapchains(GfxDevice *pDevice, bool forceWaitAll)
             continue;
         }
 
-        const bool timelineDone = (completedValue >= pRetired->retireTimelineValue);
-        const bool framesElapsed = (pSwapchain->frameCounter >= (pRetired->retireFrameIndex + 2u));
-        if (forceWaitAll || (timelineDone && framesElapsed))
+        if (forceWaitAll || isRetiredSwapchainComplete(pDevice, pRetired, completedValue))
         {
             destroyRetiredSwapchain(pDevice, pRetired);
         }
@@ -480,9 +581,7 @@ static void retireCurrentSwapchain(GfxDevice *pDevice)
 
     if (freeIndex == MaxRetiredSwapchains)
     {
-        // Only block on the oldest retired swapchain if we somehow outran all 8 slots.
-        waitTimelineValueRaw(pDevice->hDevice, pSwapchain->hPresentTimeline,
-                             pSwapchain->retired[oldestIndex].retireTimelineValue);
+        waitRetiredSwapchain(pDevice, &pSwapchain->retired[oldestIndex]);
         destroyRetiredSwapchain(pDevice, &pSwapchain->retired[oldestIndex]);
         freeIndex = oldestIndex;
     }
@@ -498,8 +597,12 @@ static void retireCurrentSwapchain(GfxDevice *pDevice)
     {
         pSlot->hImageViews[i] = pSwapchain->views[i].hImageView;
         pSlot->hRenderFinished[i] = pSwapchain->hRenderFinished[i];
+        pSlot->hImagePresentFence[i] = pSwapchain->hImagePresentFence[i];
+        pSlot->imagePresented[i] = pSwapchain->imagePresented[i];
         pSwapchain->views[i].hImageView = VK_NULL_HANDLE;
         pSwapchain->hRenderFinished[i] = VK_NULL_HANDLE;
+        pSwapchain->hImagePresentFence[i] = VK_NULL_HANDLE;
+        pSwapchain->imagePresented[i] = false;
         pSwapchain->hImages[i] = VK_NULL_HANDLE;
         pSwapchain->imageLastSubmitValue[i] = 0u;
     }
@@ -510,6 +613,11 @@ static void retireCurrentSwapchain(GfxDevice *pDevice)
 
 static void destroySwapchainObjects(GfxDevice *pDevice)
 {
+    if (pDevice->hDevice != VK_NULL_HANDLE)
+    {
+        vkDeviceWaitIdle(pDevice->hDevice);
+    }
+
     GfxSwapchain *pSwapchain = &pDevice->swapchain;
 
     for (u32 i = 0u; i < pSwapchain->imageCount; i += 1u)
@@ -524,6 +632,12 @@ static void destroySwapchainObjects(GfxDevice *pDevice)
             vkDestroySemaphore(pDevice->hDevice, pSwapchain->hRenderFinished[i], nullptr);
             pSwapchain->hRenderFinished[i] = VK_NULL_HANDLE;
         }
+        if (pSwapchain->hImagePresentFence[i] != VK_NULL_HANDLE)
+        {
+            vkDestroyFence(pDevice->hDevice, pSwapchain->hImagePresentFence[i], nullptr);
+            pSwapchain->hImagePresentFence[i] = VK_NULL_HANDLE;
+        }
+        pSwapchain->imagePresented[i] = false;
         pSwapchain->hImages[i] = VK_NULL_HANDLE;
         pSwapchain->imageLastSubmitValue[i] = 0u;
     }
@@ -734,16 +848,18 @@ static GfxResult createOrRecreateSwapchain(GfxDevice *pDevice)
     pSwapchain->hSwapchain = hNewSwapchain;
     pSwapchain->width = extent.width;
     pSwapchain->height = extent.height;
-    pSwapchain->recreateRequired = false;
 
     u32 actualImageCount = MaxSwapchainImages;
     vkResult = vkGetSwapchainImagesKHR(pDevice->hDevice, hNewSwapchain, &actualImageCount, pSwapchain->hImages);
     if (vkResult != VK_SUCCESS)
     {
+        destroySwapchainObjects(pDevice);
+        pSwapchain->recreateRequired = true;
         return mapVkResult(vkResult);
     }
     pSwapchain->imageCount = actualImageCount;
 
+    const GfxFormat actualFormat = fromVkFormat(pSwapchain->vkFormat);
     for (u32 i = 0u; i < actualImageCount; i += 1u)
     {
         VkImageViewCreateInfo viewInfo{};
@@ -761,11 +877,12 @@ static GfxResult createOrRecreateSwapchain(GfxDevice *pDevice)
         if (vkResult != VK_SUCCESS)
         {
             destroySwapchainObjects(pDevice);
+            pSwapchain->recreateRequired = true;
             return mapVkResult(vkResult);
         }
 
         pSwapchain->views[i].hImage = pSwapchain->hImages[i];
-        pSwapchain->views[i].format = pSwapchain->format;
+        pSwapchain->views[i].format = actualFormat;
         pSwapchain->views[i].width = extent.width;
         pSwapchain->views[i].height = extent.height;
 
@@ -775,11 +892,27 @@ static GfxResult createOrRecreateSwapchain(GfxDevice *pDevice)
         if (vkResult != VK_SUCCESS)
         {
             destroySwapchainObjects(pDevice);
+            pSwapchain->recreateRequired = true;
             return mapVkResult(vkResult);
         }
+
+        if (pDevice->hasSwapchainMaintenance1)
+        {
+            VkFenceCreateInfo fenceInfo{};
+            fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            vkResult = vkCreateFence(pDevice->hDevice, &fenceInfo, nullptr, &pSwapchain->hImagePresentFence[i]);
+            if (vkResult != VK_SUCCESS)
+            {
+                destroySwapchainObjects(pDevice);
+                pSwapchain->recreateRequired = true;
+                return mapVkResult(vkResult);
+            }
+        }
+        pSwapchain->imagePresented[i] = false;
         pSwapchain->imageLastSubmitValue[i] = 0u;
     }
 
+    pSwapchain->recreateRequired = false;
     return GfxResult::Success;
 }
 
@@ -925,12 +1058,23 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     VkExtensionProperties availableExts[MaxInstanceExtensions];
     vkEnumerateInstanceExtensionProperties(nullptr, &availableExtCount, availableExts);
 
-    const char *enabledExts[4];
+    const char *enabledExts[6];
     u32 enabledExtCount = 0u;
     enabledExts[enabledExtCount] = VK_KHR_SURFACE_EXTENSION_NAME;
     enabledExtCount += 1u;
     enabledExts[enabledExtCount] = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
     enabledExtCount += 1u;
+
+    const bool hasSurfaceMaint1Instance =
+        hasExtension(availableExts, availableExtCount, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) &&
+        hasExtension(availableExts, availableExtCount, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+    if (hasSurfaceMaint1Instance)
+    {
+        enabledExts[enabledExtCount] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+        enabledExtCount += 1u;
+        enabledExts[enabledExtCount] = VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME;
+        enabledExtCount += 1u;
+    }
 
     const char *enabledLayers[2];
     u32 enabledLayerCount = 0u;
@@ -1047,8 +1191,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     VkPhysicalDevice selectedPhys = VK_NULL_HANDLE;
     u32 selectedQueueFamily = 0u;
     bool selectedIsDiscrete = false;
-    bool selectedMeshShader = false;
-    bool selectedDescriptorHeap = false;
+    bool selectedSwapchainMaint1 = false;
     VkPhysicalDeviceProperties selectedProps{};
 
     for (u32 i = 0u; i < physDeviceCount; i += 1u)
@@ -1109,8 +1252,8 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
             selectedQueueFamily = candidateQueueFamily;
             selectedIsDiscrete = isDiscrete;
             selectedProps = props;
-            selectedMeshShader = hasExtension(devExts, devExtCount, VK_EXT_MESH_SHADER_EXTENSION_NAME);
-            selectedDescriptorHeap = hasExtension(devExts, devExtCount, VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME);
+            selectedSwapchainMaint1 = hasSurfaceMaint1Instance &&
+                hasExtension(devExts, devExtCount, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
         }
     }
 
@@ -1132,15 +1275,37 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     queueInfo.queueCount = 1u;
     queueInfo.pQueuePriorities = &queuePriority;
 
+    bool enableSwapchainMaint1 = false;
+    if (selectedSwapchainMaint1)
+    {
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maint1Query{};
+        maint1Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR;
+        VkPhysicalDeviceFeatures2 queryFeatures{};
+        queryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        queryFeatures.pNext = &maint1Query;
+        vkGetPhysicalDeviceFeatures2(selectedPhys, &queryFeatures);
+        enableSwapchainMaint1 = (maint1Query.swapchainMaintenance1 == VK_TRUE);
+    }
+
     const char *deviceExts[4];
     u32 deviceExtCount = 0u;
     deviceExts[deviceExtCount] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     deviceExtCount += 1u;
     deviceExts[deviceExtCount] = VK_EXT_SHADER_OBJECT_EXTENSION_NAME;
     deviceExtCount += 1u;
+    if (enableSwapchainMaint1)
+    {
+        deviceExts[deviceExtCount] = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+        deviceExtCount += 1u;
+    }
+
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR swapchainMaint1Features{};
+    swapchainMaint1Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR;
+    swapchainMaint1Features.swapchainMaintenance1 = VK_TRUE;
 
     VkPhysicalDeviceShaderObjectFeaturesEXT shaderObjectFeatures{};
     shaderObjectFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT;
+    shaderObjectFeatures.pNext = enableSwapchainMaint1 ? &swapchainMaint1Features : nullptr;
     shaderObjectFeatures.shaderObject = VK_TRUE;
 
     VkPhysicalDeviceVulkan13Features features13{};
@@ -1181,6 +1346,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
 
     volkLoadDevice(pDevice->hDevice);
     vkGetDeviceQueue(pDevice->hDevice, selectedQueueFamily, 0u, &pDevice->hQueue);
+    pDevice->hasSwapchainMaintenance1 = enableSwapchainMaint1;
 
     copyStringBounded(pDevice->caps.deviceName, static_cast<u32>(ARRAY_COUNT(pDevice->caps.deviceName)),
                       selectedProps.deviceName);
@@ -1188,9 +1354,10 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     pDevice->caps.maxPushDataSize = selectedProps.limits.maxPushConstantsSize;
     pDevice->caps.timestampPeriodNs = selectedProps.limits.timestampPeriod;
     pDevice->caps.supportsShaderObject = true;
-    pDevice->caps.supportsMeshShader = selectedMeshShader;
-    pDevice->caps.supportsDescriptorHeap = selectedDescriptorHeap;
-    pDevice->caps.supportsIndirectMeshDraw = selectedMeshShader;
+    // Advertise mesh shader and descriptor heap only once enabled on the logical device.
+    pDevice->caps.supportsMeshShader = false;
+    pDevice->caps.supportsDescriptorHeap = false;
+    pDevice->caps.supportsIndirectMeshDraw = false;
 
     if (selectedProps.limits.timestampPeriod > 0.0f)
     {
@@ -1471,8 +1638,17 @@ GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType mem
         }
     }
 
-    void *pRawOwner = platformMemoryAlloc(sizeof(GfxGpuHeapOwner));
-    if (pRawOwner == nullptr)
+    GfxGpuHeapOwner *pOwner = nullptr;
+    for (u32 i = 0u; i < MaxGpuHeaps; i += 1u)
+    {
+        if (!pDevice->gpuHeapPool[i].inUse)
+        {
+            pOwner = &pDevice->gpuHeapPool[i];
+            break;
+        }
+    }
+
+    if (pOwner == nullptr)
     {
         if (pMapped != nullptr)
         {
@@ -1483,13 +1659,13 @@ GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType mem
         return heap;
     }
 
-    zeroBytes(pRawOwner, sizeof(GfxGpuHeapOwner));
-    GfxGpuHeapOwner *pOwner = static_cast<GfxGpuHeapOwner*>(pRawOwner);
+    zeroBytes(pOwner, sizeof(GfxGpuHeapOwner));
     pOwner->pDevice = pDevice;
     pOwner->hBuffer = hBuffer;
     pOwner->hMemory = hMemory;
     pOwner->sizeBytes = alignedSize;
     pOwner->isMapped = (pMapped != nullptr);
+    pOwner->inUse = true;
 
     VkBufferDeviceAddressInfo bdaInfo{};
     bdaInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
@@ -1526,7 +1702,7 @@ void gfxDestroyGpuHeap(GfxGpuHeap *pHeap)
         }
     }
 
-    platformMemoryFree(pOwner, sizeof(GfxGpuHeapOwner));
+    zeroBytes(pOwner, sizeof(GfxGpuHeapOwner));
     pHeap->pCpu = nullptr;
     pHeap->gpuAddress = 0u;
     pHeap->sizeBytes = 0u;
@@ -1619,11 +1795,6 @@ GfxResult gfxSetPresentMode(GfxDevice *pDevice, GfxPresentMode mode)
     return GfxResult::Success;
 }
 
-GfxResult gfxSetSwapchainVsync(GfxDevice *pDevice, bool enabled)
-{
-    return gfxSetPresentMode(pDevice, enabled ? GfxPresentMode::Vsync : GfxPresentMode::Mailbox);
-}
-
 void gfxWaitIdle(GfxDevice *pDevice)
 {
     if ((pDevice != nullptr) && (pDevice->hDevice != VK_NULL_HANDLE))
@@ -1639,13 +1810,20 @@ GfxTimelineSemaphore *gfxCreateTimelineSemaphore(GfxDevice *pDevice, u64 initial
         return nullptr;
     }
 
-    void *pRaw = platformMemoryAlloc(sizeof(GfxTimelineSemaphore));
-    if (pRaw == nullptr)
+    GfxTimelineSemaphore *pSemaphore = nullptr;
+    for (u32 i = 0u; i < MaxTimelineSemaphores; i += 1u)
+    {
+        if (!pDevice->timelinePool[i].inUse)
+        {
+            pSemaphore = &pDevice->timelinePool[i];
+            break;
+        }
+    }
+    if (pSemaphore == nullptr)
     {
         return nullptr;
     }
-    zeroBytes(pRaw, sizeof(GfxTimelineSemaphore));
-    GfxTimelineSemaphore *pSemaphore = static_cast<GfxTimelineSemaphore*>(pRaw);
+    zeroBytes(pSemaphore, sizeof(GfxTimelineSemaphore));
 
     VkSemaphoreTypeCreateInfo typeInfo{};
     typeInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
@@ -1658,11 +1836,11 @@ GfxTimelineSemaphore *gfxCreateTimelineSemaphore(GfxDevice *pDevice, u64 initial
 
     if (vkCreateSemaphore(pDevice->hDevice, &createInfo, nullptr, &pSemaphore->hSemaphore) != VK_SUCCESS)
     {
-        platformMemoryFree(pSemaphore, sizeof(GfxTimelineSemaphore));
         return nullptr;
     }
 
     pSemaphore->pDevice = pDevice;
+    pSemaphore->inUse = true;
     return pSemaphore;
 }
 
@@ -1678,7 +1856,7 @@ void gfxDestroyTimelineSemaphore(GfxTimelineSemaphore *pSemaphore)
         vkDestroySemaphore(pSemaphore->pDevice->hDevice, pSemaphore->hSemaphore, nullptr);
     }
 
-    platformMemoryFree(pSemaphore, sizeof(GfxTimelineSemaphore));
+    zeroBytes(pSemaphore, sizeof(GfxTimelineSemaphore));
 }
 
 u64 gfxTimelineCompletedValue(const GfxTimelineSemaphore *pSemaphore)
@@ -1710,13 +1888,20 @@ GfxCommandPool *gfxCreateCommandPool(GfxDevice *pDevice)
         return nullptr;
     }
 
-    void *pRaw = platformMemoryAlloc(sizeof(GfxCommandPool));
-    if (pRaw == nullptr)
+    GfxCommandPool *pPool = nullptr;
+    for (u32 i = 0u; i < MaxCommandPools; i += 1u)
+    {
+        if (!pDevice->commandPoolStorage[i].inUse)
+        {
+            pPool = &pDevice->commandPoolStorage[i];
+            break;
+        }
+    }
+    if (pPool == nullptr)
     {
         return nullptr;
     }
-    zeroBytes(pRaw, sizeof(GfxCommandPool));
-    GfxCommandPool *pPool = static_cast<GfxCommandPool*>(pRaw);
+    zeroBytes(pPool, sizeof(GfxCommandPool));
 
     VkCommandPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -1725,7 +1910,6 @@ GfxCommandPool *gfxCreateCommandPool(GfxDevice *pDevice)
 
     if (vkCreateCommandPool(pDevice->hDevice, &poolInfo, nullptr, &pPool->hPool) != VK_SUCCESS)
     {
-        platformMemoryFree(pPool, sizeof(GfxCommandPool));
         return nullptr;
     }
 
@@ -1739,12 +1923,13 @@ GfxCommandPool *gfxCreateCommandPool(GfxDevice *pDevice)
     if (vkAllocateCommandBuffers(pDevice->hDevice, &allocInfo, vkBuffers) != VK_SUCCESS)
     {
         vkDestroyCommandPool(pDevice->hDevice, pPool->hPool, nullptr);
-        platformMemoryFree(pPool, sizeof(GfxCommandPool));
+        pPool->hPool = VK_NULL_HANDLE;
         return nullptr;
     }
 
     pPool->pDevice = pDevice;
     pPool->nextBufferIndex = 0u;
+    pPool->inUse = true;
     for (u32 i = 0u; i < MaxCommandBuffersPerPool; i += 1u)
     {
         pPool->buffers[i].pDevice = pDevice;
@@ -1769,7 +1954,7 @@ void gfxDestroyCommandPool(GfxCommandPool *pPool)
         vkDestroyCommandPool(pPool->pDevice->hDevice, pPool->hPool, nullptr);
     }
 
-    platformMemoryFree(pPool, sizeof(GfxCommandPool));
+    zeroBytes(pPool, sizeof(GfxCommandPool));
 }
 
 void gfxResetCommandPool(GfxCommandPool *pPool)
@@ -1935,17 +2120,17 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
     return frame;
 }
 
-void gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
+bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
 {
     if ((pDevice == nullptr) || (pDesc == nullptr) || (pDesc->commandCount == 0u) || (pDesc->ppCommands == nullptr))
     {
-        return;
+        return false;
     }
 
     GfxSwapchain *pSwapchain = &pDevice->swapchain;
     if (!pSwapchain->acquired)
     {
-        return;
+        return false;
     }
 
     const u32 imageIndex = pSwapchain->acquiredImageIndex;
@@ -2025,7 +2210,7 @@ void gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
     {
         platformLogError("vkQueueSubmit2 failed.");
         pSwapchain->acquired = false;
-        return;
+        return false;
     }
 
     pContext->completionValue = presentTimelineValue;
@@ -2033,8 +2218,26 @@ void gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
     pSwapchain->imageLastSubmitValue[imageIndex] = presentTimelineValue;
     pSwapchain->frameCounter += 1u;
 
+    VkSwapchainPresentFenceInfoKHR presentFenceInfo{};
+    VkFence hPresentFence = pSwapchain->hImagePresentFence[imageIndex];
+    if (pDevice->hasSwapchainMaintenance1 && (hPresentFence != VK_NULL_HANDLE))
+    {
+        if (pSwapchain->imagePresented[imageIndex])
+        {
+            vkWaitForFences(pDevice->hDevice, 1u, &hPresentFence, VK_TRUE, 0xFFFFFFFFFFFFFFFFull);
+            vkResetFences(pDevice->hDevice, 1u, &hPresentFence);
+            pSwapchain->imagePresented[imageIndex] = false;
+        }
+        presentFenceInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR;
+        presentFenceInfo.swapchainCount = 1u;
+        presentFenceInfo.pFences = &hPresentFence;
+    }
+
     VkPresentInfoKHR presentInfo{};
     presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    presentInfo.pNext = (pDevice->hasSwapchainMaintenance1 && (hPresentFence != VK_NULL_HANDLE))
+        ? &presentFenceInfo
+        : nullptr;
     presentInfo.waitSemaphoreCount = 1u;
     presentInfo.pWaitSemaphores = &pSwapchain->hRenderFinished[imageIndex];
     presentInfo.swapchainCount = 1u;
@@ -2042,6 +2245,13 @@ void gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
     presentInfo.pImageIndices = &imageIndex;
 
     const VkResult presentResult = vkQueuePresentKHR(pDevice->hQueue, &presentInfo);
+    if ((presentResult == VK_SUCCESS) || (presentResult == VK_SUBOPTIMAL_KHR))
+    {
+        if (pDevice->hasSwapchainMaintenance1 && (hPresentFence != VK_NULL_HANDLE))
+        {
+            pSwapchain->imagePresented[imageIndex] = true;
+        }
+    }
     if ((presentResult == VK_ERROR_OUT_OF_DATE_KHR) || (presentResult == VK_SUBOPTIMAL_KHR))
     {
         pSwapchain->recreateRequired = true;
@@ -2049,6 +2259,7 @@ void gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
 
     pSwapchain->acquired = false;
     pSwapchain->acquiredImageIndex = MaxSwapchainImages;
+    return (presentResult == VK_SUCCESS) || (presentResult == VK_SUBOPTIMAL_KHR);
 }
 
 void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDesc)
@@ -2255,8 +2466,17 @@ GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc
         return nullptr;
     }
 
-    void *pRaw = platformMemoryAlloc(sizeof(GfxPso));
-    if (pRaw == nullptr)
+    GfxPso *pPso = nullptr;
+    for (u32 i = 0u; i < MaxPsos; i += 1u)
+    {
+        if (!pDevice->psoPool[i].inUse)
+        {
+            pPso = &pDevice->psoPool[i];
+            break;
+        }
+    }
+
+    if (pPso == nullptr)
     {
         for (u32 i = 0u; i < shaderCount; i += 1u)
         {
@@ -2271,8 +2491,7 @@ GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc
         }
         return nullptr;
     }
-    zeroBytes(pRaw, sizeof(GfxPso));
-    GfxPso *pPso = static_cast<GfxPso*>(pRaw);
+    zeroBytes(pPso, sizeof(GfxPso));
 
     pPso->pDevice = pDevice;
     pPso->hVertexShader = shaders[0];
@@ -2283,6 +2502,7 @@ GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc
     pPso->colorTargetCount = (pDesc->colorTargetCount > MaxColorAttachments)
         ? MaxColorAttachments
         : pDesc->colorTargetCount;
+    pPso->inUse = true;
 
     for (u32 i = 0u; i < pPso->colorTargetCount; i += 1u)
     {
@@ -2318,7 +2538,7 @@ void gfxDestroyPso(GfxPso *pPso)
         }
     }
 
-    platformMemoryFree(pPso, sizeof(GfxPso));
+    zeroBytes(pPso, sizeof(GfxPso));
 }
 
 void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso)
