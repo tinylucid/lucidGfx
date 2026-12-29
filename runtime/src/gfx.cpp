@@ -18,11 +18,10 @@ static constexpr u32 MaxPresentModes = 16u;
 
 static constexpr VkShaderStageFlagBits StageFlagLut[static_cast<u32>(AssetShaderStage::Count)] =
 {
-    VK_SHADER_STAGE_COMPUTE_BIT,
-    VK_SHADER_STAGE_TASK_BIT_EXT,
+    VK_SHADER_STAGE_VERTEX_BIT,
     VK_SHADER_STAGE_MESH_BIT_EXT,
     VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT
+    VK_SHADER_STAGE_COMPUTE_BIT
 };
 
 struct GfxRenderView
@@ -229,9 +228,6 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugMessengerCallback(
     void *pUserData
 )
 {
-    (void)messageTypes;
-    (void)pUserData;
-
     if ((pCallbackData != nullptr) && (pCallbackData->pMessage != nullptr))
     {
         if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
@@ -1978,32 +1974,24 @@ void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso)
         return;
     }
 
-    const VkShaderStageFlagBits stages[5] =
+    const VkShaderStageFlagBits stages[2] =
     {
         VK_SHADER_STAGE_VERTEX_BIT,
-        VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
-        VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
-        VK_SHADER_STAGE_GEOMETRY_BIT,
         VK_SHADER_STAGE_FRAGMENT_BIT
     };
-    const VkShaderEXT shaders[5] =
+    const VkShaderEXT shaders[2] =
     {
         pPso->hVertexShader,
-        VK_NULL_HANDLE,
-        VK_NULL_HANDLE,
-        VK_NULL_HANDLE,
         pPso->hFragmentShader
     };
 
-    vkCmdBindShadersEXT(pCommands->hCommandBuffer, 5u, stages, shaders);
+    vkCmdBindShadersEXT(pCommands->hCommandBuffer, 2u, stages, shaders);
     vkCmdSetCullMode(pCommands->hCommandBuffer, toVkCullMode(pPso->cullMode));
 }
 
 void gfxDraw(GfxCommandBuffer *pCommands, const void *pRoot, u32 vertexCount,
              u32 instanceCount, u32 firstVertex, u32 firstInstance)
 {
-    (void)pRoot;
-
     if (pCommands == nullptr)
     {
         return;

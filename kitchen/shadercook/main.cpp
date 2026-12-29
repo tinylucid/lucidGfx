@@ -15,14 +15,9 @@ extern char **environ;
 
 static bool parseStage(const char *pStageName, AssetShaderStage *pOutStage)
 {
-    if (strcmp(pStageName, "compute") == 0)
+    if (strcmp(pStageName, "vertex") == 0)
     {
-        *pOutStage = AssetShaderStage::Compute;
-        return true;
-    }
-    if (strcmp(pStageName, "task") == 0)
-    {
-        *pOutStage = AssetShaderStage::Task;
+        *pOutStage = AssetShaderStage::Vertex;
         return true;
     }
     if (strcmp(pStageName, "mesh") == 0)
@@ -35,9 +30,9 @@ static bool parseStage(const char *pStageName, AssetShaderStage *pOutStage)
         *pOutStage = AssetShaderStage::Fragment;
         return true;
     }
-    if (strcmp(pStageName, "vertex") == 0)
+    if (strcmp(pStageName, "compute") == 0)
     {
-        *pOutStage = AssetShaderStage::Vertex;
+        *pOutStage = AssetShaderStage::Compute;
         return true;
     }
 
@@ -116,7 +111,7 @@ static void printUsage()
 {
     fprintf(stderr,
             "Usage: shadercook --input <file.slang> --output <file.shdr> "
-            "--stage <vertex|fragment|compute|task|mesh> --entry <name> "
+            "--stage <vertex|mesh|fragment|compute> --entry <name> "
             "[-I <includeDir>] [--slangc <path>] [--depfile <file.d>] [--debug]\n");
 }
 

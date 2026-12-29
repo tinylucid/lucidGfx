@@ -190,7 +190,6 @@ static void releaseXkbState(PlatformWindow *pWindow)
 
 static void onXdgWmBasePing(void *pData, xdg_wm_base *pWmBase, u32 serial)
 {
-    (void)pData;
     xdg_wm_base_pong(pWmBase, serial);
 }
 
@@ -218,9 +217,6 @@ static void onXdgSurfaceConfigure(void *pData, xdg_surface *pXdgSurface, u32 ser
 
 static void onXdgToplevelConfigure(void *pData, xdg_toplevel *pToplevel, i32 width, i32 height, wl_array *pStates)
 {
-    (void)pToplevel;
-    (void)pStates;
-
     PlatformWindow *pWindow = asWindow(pData);
     if ((width > 0) && (height > 0))
     {
@@ -232,16 +228,12 @@ static void onXdgToplevelConfigure(void *pData, xdg_toplevel *pToplevel, i32 wid
 
 static void onXdgToplevelClose(void *pData, xdg_toplevel *pToplevel)
 {
-    (void)pToplevel;
-
     PlatformWindow *pWindow = asWindow(pData);
     pWindow->m_shouldClose = true;
 }
 
 static void onKeyboardKeymap(void *pData, wl_keyboard *pKeyboard, u32 format, i32 fd, u32 size)
 {
-    (void)pKeyboard;
-
     PlatformWindow *pWindow = asWindow(pData);
     if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1)
     {
@@ -299,29 +291,16 @@ static void onKeyboardKeymap(void *pData, wl_keyboard *pKeyboard, u32 format, i3
 
 static void onKeyboardEnter(void *pData, wl_keyboard *pKeyboard, u32 serial, wl_surface *pSurface, wl_array *pKeys)
 {
-    (void)pData;
-    (void)pKeyboard;
-    (void)serial;
-    (void)pSurface;
-    (void)pKeys;
 }
 
 static void onKeyboardLeave(void *pData, wl_keyboard *pKeyboard, u32 serial, wl_surface *pSurface)
 {
-    (void)pKeyboard;
-    (void)serial;
-    (void)pSurface;
-
     PlatformWindow *pWindow = asWindow(pData);
     pWindow->m_input.escapePressed = false;
 }
 
 static void onKeyboardKey(void *pData, wl_keyboard *pKeyboard, u32 serial, u32 timeMs, u32 key, u32 state)
 {
-    (void)pKeyboard;
-    (void)serial;
-    (void)timeMs;
-
     PlatformWindow *pWindow = asWindow(pData);
     if (pWindow->m_pXkbState == nullptr)
     {
@@ -352,9 +331,6 @@ static void onKeyboardKey(void *pData, wl_keyboard *pKeyboard, u32 serial, u32 t
 static void onKeyboardModifiers(void *pData, wl_keyboard *pKeyboard, u32 serial,
                                 u32 modsDepressed, u32 modsLatched, u32 modsLocked, u32 group)
 {
-    (void)pKeyboard;
-    (void)serial;
-
     PlatformWindow *pWindow = asWindow(pData);
     if (pWindow->m_pXkbState != nullptr)
     {
@@ -364,19 +340,11 @@ static void onKeyboardModifiers(void *pData, wl_keyboard *pKeyboard, u32 serial,
 
 static void onKeyboardRepeatInfo(void *pData, wl_keyboard *pKeyboard, i32 rate, i32 delay)
 {
-    (void)pData;
-    (void)pKeyboard;
-    (void)rate;
-    (void)delay;
 }
 
 static void onPointerEnter(void *pData, wl_pointer *pPointer, u32 serial, wl_surface *pSurface,
                            wl_fixed_t surfaceX, wl_fixed_t surfaceY)
 {
-    (void)pPointer;
-    (void)serial;
-    (void)pSurface;
-
     PlatformWindow *pWindow = asWindow(pData);
     pWindow->m_input.pointerInside = true;
     pWindow->m_input.pointerX = static_cast<f32>(wl_fixed_to_double(surfaceX));
@@ -385,19 +353,12 @@ static void onPointerEnter(void *pData, wl_pointer *pPointer, u32 serial, wl_sur
 
 static void onPointerLeave(void *pData, wl_pointer *pPointer, u32 serial, wl_surface *pSurface)
 {
-    (void)pPointer;
-    (void)serial;
-    (void)pSurface;
-
     PlatformWindow *pWindow = asWindow(pData);
     pWindow->m_input.pointerInside = false;
 }
 
 static void onPointerMotion(void *pData, wl_pointer *pPointer, u32 timeMs, wl_fixed_t surfaceX, wl_fixed_t surfaceY)
 {
-    (void)pPointer;
-    (void)timeMs;
-
     PlatformWindow *pWindow = asWindow(pData);
     pWindow->m_input.pointerX = static_cast<f32>(wl_fixed_to_double(surfaceX));
     pWindow->m_input.pointerY = static_cast<f32>(wl_fixed_to_double(surfaceY));
@@ -405,57 +366,30 @@ static void onPointerMotion(void *pData, wl_pointer *pPointer, u32 timeMs, wl_fi
 
 static void onPointerButton(void *pData, wl_pointer *pPointer, u32 serial, u32 timeMs, u32 button, u32 state)
 {
-    (void)pData;
-    (void)pPointer;
-    (void)serial;
-    (void)timeMs;
-    (void)button;
-    (void)state;
 }
 
 static void onPointerAxis(void *pData, wl_pointer *pPointer, u32 timeMs, u32 axis, wl_fixed_t value)
 {
-    (void)pData;
-    (void)pPointer;
-    (void)timeMs;
-    (void)axis;
-    (void)value;
 }
 
 static void onPointerFrame(void *pData, wl_pointer *pPointer)
 {
-    (void)pData;
-    (void)pPointer;
 }
 
 static void onPointerAxisSource(void *pData, wl_pointer *pPointer, u32 axisSource)
 {
-    (void)pData;
-    (void)pPointer;
-    (void)axisSource;
 }
 
 static void onPointerAxisStop(void *pData, wl_pointer *pPointer, u32 timeMs, u32 axis)
 {
-    (void)pData;
-    (void)pPointer;
-    (void)timeMs;
-    (void)axis;
 }
 
 static void onPointerAxisDiscrete(void *pData, wl_pointer *pPointer, u32 axis, i32 discrete)
 {
-    (void)pData;
-    (void)pPointer;
-    (void)axis;
-    (void)discrete;
 }
 
 static void onDecorationConfigure(void *pData, zxdg_toplevel_decoration_v1 *pDecoration, u32 mode)
 {
-    (void)pData;
-    (void)pDecoration;
-    (void)mode;
 }
 
 static void onSeatCapabilities(void *pData, wl_seat *pSeat, u32 capabilities)
@@ -493,9 +427,6 @@ static void onSeatCapabilities(void *pData, wl_seat *pSeat, u32 capabilities)
 
 static void onSeatName(void *pData, wl_seat *pSeat, const char *pName)
 {
-    (void)pData;
-    (void)pSeat;
-    (void)pName;
 }
 
 static void onRegistryGlobal(void *pData, wl_registry *pRegistry, u32 name, const char *pInterface, u32 version)
@@ -541,9 +472,6 @@ static void onRegistryGlobal(void *pData, wl_registry *pRegistry, u32 name, cons
 
 static void onRegistryGlobalRemove(void *pData, wl_registry *pRegistry, u32 name)
 {
-    (void)pData;
-    (void)pRegistry;
-    (void)name;
 }
 
 PlatformResult platformCreateWindow(const PlatformWindowDesc *pDesc, PlatformWindow *pOutWindow)

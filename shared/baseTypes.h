@@ -55,12 +55,11 @@ constexpr u32 AssetEntryPointMaxBytes = 64u;
 
 enum class AssetShaderStage : u32
 {
-    Compute = 0u,
-    Task = 1u,
-    Mesh = 2u,
-    Fragment = 3u,
-    Vertex = 4u,
-    Count = 5u
+    Vertex = 0u,
+    Mesh = 1u,
+    Fragment = 2u,
+    Compute = 3u,
+    Count = 4u
 };
 
 struct alignas(16) AssetBlobHeader
