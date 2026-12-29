@@ -68,6 +68,12 @@ A single thin `CMake` configuration generating `Ninja` build files governs the e
 
 Typical workflow: configure once (`cmake --preset all-debug`) and run `ninja -C build/all-debug` for sub-second incremental rebuilds.
 
+CMake only builds the cookers; it never cooks assets. After building, cook the shaders from the repository root (required once on a fresh clone, then after shader edits):
+
+```bash
+build/all-debug/bin/shadercook --all
+```
+
 ## 3. Dependency Management
 
 Dependencies are split into **small vendored git submodules** and **heavy system/prebuilt installs**:
@@ -106,10 +112,11 @@ Located via `PATH` or environment variables (`VULKAN_SDK`):
 
 ## 4. `kitchen` Pipeline & Data Flow
 
-`kitchen` is structured as small, composable CLI executables so each stage can be run standalone in Phase 1 (via `Makefile`/watcher) and orchestrated by the `AssetCooker`-inspired ImGui `dashboard` in Phase 2+:
+`kitchen` is structured as small, composable CLI executables so each stage can be run standalone in Phase 1 and orchestrated by the `AssetCooker`-inspired ImGui `dashboard` in Phase 2+:
 
 1. **Shaders (`shadercook`):**
    `shaders/*.slang` $\rightarrow$ invokes `slangc -depfile -reflection-json` $\rightarrow$ strips JSON into a fixed binary metadata header + SPIR-V $\rightarrow$ atomic `rename()` to `cooked/shaders/*.shdr`.
+   `shadercook --all` discovers entry points itself and names outputs `<file>.<vert|mesh|frag|comp>.shdr`, so a `.slang` file may contain at most one entry point per stage. Files without entry points are treated as includes.
 
 2. **Geometry (`meshcook`** $\rightarrow$ **`pakcook`):**
 

@@ -54,6 +54,9 @@ constexpr u32 AssetDiskAlignmentBytes = 4096u;
 constexpr u32 AssetGpuAlignmentBytes = 16u;
 constexpr u32 AssetEntryPointMaxBytes = 64u;
 
+// AssetBlobHeader::flags bits for .shdr files.
+constexpr u32 AssetShaderFlagDebugInfo = 1u << 0u;
+
 enum class AssetShaderStage : u32
 {
     Vertex = 0u,

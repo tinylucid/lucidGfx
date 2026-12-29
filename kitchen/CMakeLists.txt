@@ -37,10 +37,14 @@ target_compile_options(lucid_kitchen_common PRIVATE -Wall -Wextra)
 # Phase 1 CLI: Slang -> .shdr (header + SPIR-V)
 add_executable(shadercook
     shadercook/main.cpp
+    shadercook/shaderBatch.cpp
+    shadercook/shaderCompile.cpp
 )
+find_package(Threads REQUIRED)
 target_link_libraries(shadercook PRIVATE
     lucid_shared
     lucid_kitchen_common
+    Threads::Threads
 )
 if(SLANGC_EXECUTABLE)
     target_compile_definitions(shadercook PRIVATE

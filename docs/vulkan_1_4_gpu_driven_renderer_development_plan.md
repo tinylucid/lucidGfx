@@ -40,7 +40,9 @@
 
 * \[x\] Build `meshcook`: reads `.obj` (`fast_obj`), builds meshlets via `meshoptimizer` (64 vertices / 124 triangles), and writes a flat, 16-byte aligned `.meshbin` (meshlet headers, bounds, vertices, meshlet vertex indices, and triangles packed as one `u32` each to avoid 8-bit storage). Smooth normals are generated when the source has none.
 
-* \[ \] Wire a simple `Makefile` / `build.ninja` + file watcher (`entr` / `watchexec` / tiny `inotify` loop) to auto-compile `.slang` $\rightarrow$ `.shdr` via atomic temp-file `rename()`.
+* \[x\] Add `shadercook --all`: finds every `[shader("...")]` entry point in `shaders/`, recompiles only stale outputs (depfile timestamps) in parallel, and replaces each `.shdr` via atomic temp-file `rename()`. This logic lives in the cooker, not in CMake, so the watcher and the Phase 2 dashboard can reuse it.
+
+* \[ \] Add `shadercook --watch`: a tiny `inotify` loop on top of `--all`.
 
 ### Runtime
 
