@@ -48,34 +48,39 @@ enum class GfxFormat : u32
     Rgba8Unorm = 3u,
     D32Float = 4u,
     Rg32Uint = 5u,
-    Undefined = 6u
+    Undefined = 6u,
+    Count = 7u
 };
 
 enum class GfxLoadOp : u32
 {
     Load = 0u,
     Clear = 1u,
-    Discard = 2u
+    Discard = 2u,
+    Count = 3u
 };
 
 enum class GfxStoreOp : u32
 {
     Store = 0u,
-    Discard = 1u
+    Discard = 1u,
+    Count = 2u
 };
 
 enum class GfxCullMode : u32
 {
     None = 0u,
     Clockwise = 1u,
-    CounterClockwise = 2u
+    CounterClockwise = 2u,
+    Count = 3u
 };
 
 enum class GfxPresentMode : u32
 {
     Vsync = 0u,
     Mailbox = 1u,
-    Immediate = 2u
+    Immediate = 2u,
+    Count = 3u
 };
 
 struct GfxViewport
@@ -95,8 +100,8 @@ struct GfxDeviceDesc
 {
     const PlatformNativeWindow *pNativeWindow;
     GfxFormat swapchainFormat;
+    GfxPresentMode presentMode;
     u32 desiredSwapchainImageCount;
-    bool vsync;
     bool enableValidation;
 };
 
@@ -133,10 +138,12 @@ struct GfxSubmitDesc
     GfxTimelinePoint completion;
 };
 
+// Success with a null pRenderView means no image is available this frame (e.g. minimized or mid-resize).
 struct GfxSwapchainFrame
 {
     GfxRenderView *pRenderView;
     glm::uvec2 extent;
+    GfxResult result;
 };
 
 struct GfxShaderStage
@@ -180,7 +187,6 @@ struct GfxRenderingDesc
 [[nodiscard]] GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc);
 void gfxDestroyDevice(GfxDevice *pDevice);
 [[nodiscard]] const GfxDeviceCaps *gfxGetDeviceCaps(const GfxDevice *pDevice);
-[[nodiscard]] glm::uvec2 gfxGetDrawableExtent(GfxDevice *pDevice, const PlatformNativeWindow *pNativeWindow);
 [[nodiscard]] u32 gfxGetSwapchainImageCount(const GfxDevice *pDevice);
 [[nodiscard]] GfxResult gfxSetPresentMode(GfxDevice *pDevice, GfxPresentMode mode);
 void gfxWaitIdle(GfxDevice *pDevice);
@@ -194,7 +200,6 @@ void gfxEndGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
 
 [[nodiscard]] GfxTimelineSemaphore *gfxCreateTimelineSemaphore(GfxDevice *pDevice, u64 initialValue);
 void gfxDestroyTimelineSemaphore(GfxTimelineSemaphore *pSemaphore);
-[[nodiscard]] u64 gfxTimelineCompletedValue(const GfxTimelineSemaphore *pSemaphore);
 void gfxWaitTimeline(GfxTimelinePoint point);
 
 [[nodiscard]] GfxCommandPool *gfxCreateCommandPool(GfxDevice *pDevice);
@@ -204,7 +209,8 @@ void gfxResetCommandPool(GfxCommandPool *pPool);
 void gfxEndCommands(GfxCommandBuffer *pCommands);
 
 [[nodiscard]] GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWindow *pNativeWindow);
-[[nodiscard]] bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc);
+// Success with *pOutPresented == false means the work was submitted but the swapchain is out of date.
+[[nodiscard]] GfxResult gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc, bool *pOutPresented);
 
 void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDesc);
 void gfxEndRendering(GfxCommandBuffer *pCommands);
@@ -214,5 +220,6 @@ void gfxSetScissor(GfxCommandBuffer *pCommands, const GfxScissor *pScissor);
 [[nodiscard]] GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc);
 void gfxDestroyPso(GfxPso *pPso);
 void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso);
-void gfxDraw(GfxCommandBuffer *pCommands, const void *pRoot, u32 vertexCount,
+// rootAddress is the BDA of the pass params (0 for none).
+void gfxDraw(GfxCommandBuffer *pCommands, u64 rootAddress, u32 vertexCount,
              u32 instanceCount, u32 firstVertex, u32 firstInstance);

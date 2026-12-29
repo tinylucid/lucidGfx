@@ -5,6 +5,8 @@
 #include <glm/vec2.hpp>
 
 
+struct PlatformWindow;
+
 struct PlatformWindowDesc
 {
     const char *pTitle;
@@ -46,7 +48,6 @@ enum class PlatformResult : u32
 void platformDestroyWindow(PlatformWindow *pWindow);
 [[nodiscard]] bool platformPumpEvents(PlatformWindow *pWindow);
 [[nodiscard]] PlatformNativeWindow platformGetNativeWindow(const PlatformWindow *pWindow);
-[[nodiscard]] bool platformConsumeResizeFlag(PlatformWindow *pWindow);
 [[nodiscard]] PlatformInputState platformGetInputState(const PlatformWindow *pWindow);
 
 [[nodiscard]] void *platformMemoryAlloc(u64 sizeBytes);

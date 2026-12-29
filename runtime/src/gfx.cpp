@@ -1,4 +1,5 @@
 #include "runtime/src/gfx.h"
+#include "runtime/src/stringUtil.h"
 
 #include <volk.h>
 
@@ -20,6 +21,10 @@ static constexpr u32 MaxPhysicalDevices = 16u;
 static constexpr u32 MaxQueueFamilies = 32u;
 static constexpr u32 MaxSurfaceFormats = 256u;
 static constexpr u32 MaxPresentModes = 16u;
+static constexpr u32 MaxSubmitWaits = 8u;
+static constexpr u32 PresentModePreferenceCount = 2u;
+static constexpr u32 InvalidMemoryTypeIndex = 0xFFFFFFFFu;
+static constexpr u64 InfiniteTimeoutNs = 0xFFFFFFFFFFFFFFFFull;
 
 static constexpr VkShaderStageFlagBits StageFlagLut[static_cast<u32>(AssetShaderStage::Count)] =
 {
@@ -27,6 +32,47 @@ static constexpr VkShaderStageFlagBits StageFlagLut[static_cast<u32>(AssetShader
     VK_SHADER_STAGE_MESH_BIT_EXT,
     VK_SHADER_STAGE_FRAGMENT_BIT,
     VK_SHADER_STAGE_COMPUTE_BIT
+};
+
+static constexpr VkFormat FormatLut[static_cast<u32>(GfxFormat::Count)] =
+{
+    VK_FORMAT_B8G8R8A8_SRGB,
+    VK_FORMAT_B8G8R8A8_UNORM,
+    VK_FORMAT_R8G8B8A8_SRGB,
+    VK_FORMAT_R8G8B8A8_UNORM,
+    VK_FORMAT_D32_SFLOAT,
+    VK_FORMAT_R32G32_UINT,
+    VK_FORMAT_UNDEFINED
+};
+
+static constexpr VkAttachmentLoadOp LoadOpLut[static_cast<u32>(GfxLoadOp::Count)] =
+{
+    VK_ATTACHMENT_LOAD_OP_LOAD,
+    VK_ATTACHMENT_LOAD_OP_CLEAR,
+    VK_ATTACHMENT_LOAD_OP_DONT_CARE
+};
+
+static constexpr VkAttachmentStoreOp StoreOpLut[static_cast<u32>(GfxStoreOp::Count)] =
+{
+    VK_ATTACHMENT_STORE_OP_STORE,
+    VK_ATTACHMENT_STORE_OP_DONT_CARE
+};
+
+// Front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, so CW faces are back and CCW faces are front.
+static constexpr VkCullModeFlags CullModeLut[static_cast<u32>(GfxCullMode::Count)] =
+{
+    VK_CULL_MODE_NONE,
+    VK_CULL_MODE_BACK_BIT,
+    VK_CULL_MODE_FRONT_BIT
+};
+
+// Tried in order; VK_PRESENT_MODE_FIFO_KHR is the guaranteed fallback.
+static constexpr VkPresentModeKHR PresentModePreferenceLut[static_cast<u32>(GfxPresentMode::Count)]
+                                                          [PresentModePreferenceCount] =
+{
+    { VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR },
+    { VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR },
+    { VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR }
 };
 
 struct GfxRenderView
@@ -121,7 +167,6 @@ struct GfxSwapchain
     u32 acquiredImageIndex = MaxSwapchainImages;
     u32 activeContextIndex = 0u;
     u32 nextContextIndex = 0u;
-    bool vsync = true;
     bool surfaceFormatCached = false;
     bool presentModeDirty = true;
     bool recreateRequired = false;
@@ -157,7 +202,6 @@ struct GfxDevice
     GfxDeviceCaps caps{};
     GfxSwapchain swapchain{};
     glm::uvec2 requestedExtent{ 0u, 0u };
-    glm::uvec2 activeRenderExtent{ 0u, 0u };
     VkQueryPool hTimestampQueryPool = VK_NULL_HANDLE;
     bool timestampValid[MaxTimestampSlots];
 
@@ -166,48 +210,6 @@ struct GfxDevice
     GfxCommandPool commandPoolStorage[MaxCommandPools];
     GfxPso psoPool[MaxPsos];
 };
-
-static bool stringsEqual(const char *pA, const char *pB)
-{
-    if ((pA == nullptr) || (pB == nullptr))
-    {
-        return false;
-    }
-
-    u32 index = 0u;
-    while ((pA[index] != '\0') && (pB[index] != '\0'))
-    {
-        if (pA[index] != pB[index])
-        {
-            return false;
-        }
-        index += 1u;
-    }
-
-    return pA[index] == pB[index];
-}
-
-static void copyStringBounded(char *pDst, u32 dstCapacity, const char *pSrc)
-{
-    if ((pDst == nullptr) || (dstCapacity == 0u))
-    {
-        return;
-    }
-
-    if (pSrc == nullptr)
-    {
-        pDst[0] = '\0';
-        return;
-    }
-
-    u32 index = 0u;
-    while ((index + 1u < dstCapacity) && (pSrc[index] != '\0'))
-    {
-        pDst[index] = pSrc[index];
-        index += 1u;
-    }
-    pDst[index] = '\0';
-}
 
 static void zeroBytes(void *pDst, usize byteCount)
 {
@@ -233,7 +235,7 @@ static bool hasExtension(const VkExtensionProperties *pExts, u32 extCount, const
 {
     for (u32 i = 0u; i < extCount; i += 1u)
     {
-        if (stringsEqual(pExts[i].extensionName, pName))
+        if (stringEquals(pExts[i].extensionName, pName))
         {
             return true;
         }
@@ -246,7 +248,7 @@ static bool hasLayer(const VkLayerProperties *pLayers, u32 layerCount, const cha
 {
     for (u32 i = 0u; i < layerCount; i += 1u)
     {
-        if (stringsEqual(pLayers[i].layerName, pName))
+        if (stringEquals(pLayers[i].layerName, pName))
         {
             return true;
         }
@@ -263,14 +265,7 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debugMessengerCallback(
 {
     if ((pCallbackData != nullptr) && (pCallbackData->pMessage != nullptr))
     {
-        if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
-        {
-            platformLogError(pCallbackData->pMessage);
-        }
-        else if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
-        {
-            platformLogError(pCallbackData->pMessage);
-        }
+        platformLogError(pCallbackData->pMessage);
     }
 
     return VK_FALSE;
@@ -302,86 +297,19 @@ static GfxResult mapVkResult(VkResult vkResult)
 
 static VkFormat toVkFormat(GfxFormat format)
 {
-    switch (format)
-    {
-        case GfxFormat::Bgra8Srgb:
-            return VK_FORMAT_B8G8R8A8_SRGB;
-        case GfxFormat::Bgra8Unorm:
-            return VK_FORMAT_B8G8R8A8_UNORM;
-        case GfxFormat::Rgba8Srgb:
-            return VK_FORMAT_R8G8B8A8_SRGB;
-        case GfxFormat::Rgba8Unorm:
-            return VK_FORMAT_R8G8B8A8_UNORM;
-        case GfxFormat::D32Float:
-            return VK_FORMAT_D32_SFLOAT;
-        case GfxFormat::Rg32Uint:
-            return VK_FORMAT_R32G32_UINT;
-        case GfxFormat::Undefined:
-            return VK_FORMAT_UNDEFINED;
-    }
-    return VK_FORMAT_UNDEFINED;
+    return FormatLut[static_cast<u32>(format)];
 }
 
 static GfxFormat fromVkFormat(VkFormat format)
 {
-    switch (format)
+    for (u32 i = 0u; i < ARRAY_COUNT(FormatLut); i += 1u)
     {
-        case VK_FORMAT_B8G8R8A8_SRGB:
-            return GfxFormat::Bgra8Srgb;
-        case VK_FORMAT_B8G8R8A8_UNORM:
-            return GfxFormat::Bgra8Unorm;
-        case VK_FORMAT_R8G8B8A8_SRGB:
-            return GfxFormat::Rgba8Srgb;
-        case VK_FORMAT_R8G8B8A8_UNORM:
-            return GfxFormat::Rgba8Unorm;
-        case VK_FORMAT_D32_SFLOAT:
-            return GfxFormat::D32Float;
-        case VK_FORMAT_R32G32_UINT:
-            return GfxFormat::Rg32Uint;
-        default:
-            return GfxFormat::Undefined;
+        if (FormatLut[i] == format)
+        {
+            return static_cast<GfxFormat>(i);
+        }
     }
-}
-
-static VkAttachmentLoadOp toVkLoadOp(GfxLoadOp op)
-{
-    switch (op)
-    {
-        case GfxLoadOp::Load:
-            return VK_ATTACHMENT_LOAD_OP_LOAD;
-        case GfxLoadOp::Clear:
-            return VK_ATTACHMENT_LOAD_OP_CLEAR;
-        case GfxLoadOp::Discard:
-            return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    }
-    return VK_ATTACHMENT_LOAD_OP_LOAD;
-}
-
-static VkAttachmentStoreOp toVkStoreOp(GfxStoreOp op)
-{
-    switch (op)
-    {
-        case GfxStoreOp::Store:
-            return VK_ATTACHMENT_STORE_OP_STORE;
-        case GfxStoreOp::Discard:
-            return VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    }
-    return VK_ATTACHMENT_STORE_OP_STORE;
-}
-
-static VkCullModeFlags toVkCullMode(GfxCullMode mode)
-{
-    // Front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, so CW faces are back and CCW faces are front.
-    switch (mode)
-    {
-        case GfxCullMode::None:
-            return VK_CULL_MODE_NONE;
-        case GfxCullMode::Clockwise:
-            return VK_CULL_MODE_BACK_BIT;
-        case GfxCullMode::CounterClockwise:
-            return VK_CULL_MODE_FRONT_BIT;
-    }
-    return VK_CULL_MODE_NONE;
+    return GfxFormat::Undefined;
 }
 
 static bool validateShaderBlob(const u8 *pBytes, u64 byteCount, AssetShaderStage expectedStage,
@@ -430,7 +358,21 @@ static bool validateShaderBlob(const u8 *pBytes, u64 byteCount, AssetShaderStage
     return true;
 }
 
-static void waitTimelineValueRaw(VkDevice hDevice, VkSemaphore hSemaphore, u64 value);
+static void waitTimelineValueRaw(VkDevice hDevice, VkSemaphore hSemaphore, u64 value)
+{
+    if (value == 0u)
+    {
+        return;
+    }
+
+    VkSemaphoreWaitInfo waitInfo{};
+    waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+    waitInfo.semaphoreCount = 1u;
+    waitInfo.pSemaphores = &hSemaphore;
+    waitInfo.pValues = &value;
+
+    vkWaitSemaphores(hDevice, &waitInfo, InfiniteTimeoutNs);
+}
 
 static void destroyRetiredSwapchain(GfxDevice *pDevice, GfxRetiredSwapchain *pRetired)
 {
@@ -471,7 +413,8 @@ static void destroyRetiredSwapchain(GfxDevice *pDevice, GfxRetiredSwapchain *pRe
     pRetired->inUse = false;
 }
 
-static bool isRetiredSwapchainComplete(const GfxDevice *pDevice, const GfxRetiredSwapchain *pRetired, u64 completedValue)
+static bool isRetiredSwapchainComplete(const GfxDevice *pDevice, const GfxRetiredSwapchain *pRetired,
+                                       u64 completedValue)
 {
     if (completedValue < pRetired->retireTimelineValue)
     {
@@ -514,7 +457,7 @@ static void waitRetiredSwapchain(GfxDevice *pDevice, const GfxRetiredSwapchain *
         }
         if (pendingCount > 0u)
         {
-            vkWaitForFences(pDevice->hDevice, pendingCount, pendingFences, VK_TRUE, 0xFFFFFFFFFFFFFFFFull);
+            vkWaitForFences(pDevice->hDevice, pendingCount, pendingFences, VK_TRUE, InfiniteTimeoutNs);
         }
     }
     else
@@ -526,11 +469,6 @@ static void waitRetiredSwapchain(GfxDevice *pDevice, const GfxRetiredSwapchain *
 static void collectRetiredSwapchains(GfxDevice *pDevice, bool forceWaitAll)
 {
     GfxSwapchain *pSwapchain = &pDevice->swapchain;
-    if (forceWaitAll && (pDevice->hDevice != VK_NULL_HANDLE))
-    {
-        vkDeviceWaitIdle(pDevice->hDevice);
-    }
-
     u64 completedValue = 0u;
     if (pSwapchain->hPresentTimeline != VK_NULL_HANDLE)
     {
@@ -545,7 +483,12 @@ static void collectRetiredSwapchains(GfxDevice *pDevice, bool forceWaitAll)
             continue;
         }
 
-        if (forceWaitAll || isRetiredSwapchainComplete(pDevice, pRetired, completedValue))
+        if (forceWaitAll)
+        {
+            waitRetiredSwapchain(pDevice, pRetired);
+            destroyRetiredSwapchain(pDevice, pRetired);
+        }
+        else if (isRetiredSwapchainComplete(pDevice, pRetired, completedValue))
         {
             destroyRetiredSwapchain(pDevice, pRetired);
         }
@@ -611,42 +554,8 @@ static void retireCurrentSwapchain(GfxDevice *pDevice)
 
 static void destroySwapchainObjects(GfxDevice *pDevice)
 {
-    if (pDevice->hDevice != VK_NULL_HANDLE)
-    {
-        vkDeviceWaitIdle(pDevice->hDevice);
-    }
-
-    GfxSwapchain *pSwapchain = &pDevice->swapchain;
-
-    for (u32 i = 0u; i < pSwapchain->imageCount; i += 1u)
-    {
-        if (pSwapchain->views[i].hImageView != VK_NULL_HANDLE)
-        {
-            vkDestroyImageView(pDevice->hDevice, pSwapchain->views[i].hImageView, nullptr);
-            pSwapchain->views[i].hImageView = VK_NULL_HANDLE;
-        }
-        if (pSwapchain->hRenderFinished[i] != VK_NULL_HANDLE)
-        {
-            vkDestroySemaphore(pDevice->hDevice, pSwapchain->hRenderFinished[i], nullptr);
-            pSwapchain->hRenderFinished[i] = VK_NULL_HANDLE;
-        }
-        if (pSwapchain->hImagePresentFence[i] != VK_NULL_HANDLE)
-        {
-            vkDestroyFence(pDevice->hDevice, pSwapchain->hImagePresentFence[i], nullptr);
-            pSwapchain->hImagePresentFence[i] = VK_NULL_HANDLE;
-        }
-        pSwapchain->imagePresented[i] = false;
-        pSwapchain->hImages[i] = VK_NULL_HANDLE;
-        pSwapchain->imageLastSubmitValue[i] = 0u;
-    }
-    pSwapchain->imageCount = 0u;
-
-    if (pSwapchain->hSwapchain != VK_NULL_HANDLE)
-    {
-        vkDestroySwapchainKHR(pDevice->hDevice, pSwapchain->hSwapchain, nullptr);
-        pSwapchain->hSwapchain = VK_NULL_HANDLE;
-    }
-
+    vkDeviceWaitIdle(pDevice->hDevice);
+    retireCurrentSwapchain(pDevice);
     collectRetiredSwapchains(pDevice, true);
 }
 
@@ -676,43 +585,15 @@ static VkSurfaceFormatKHR chooseSurfaceFormat(const VkSurfaceFormatKHR *pFormats
 
 static VkPresentModeKHR choosePresentMode(const VkPresentModeKHR *pModes, u32 modeCount, GfxPresentMode requested)
 {
-    if (requested == GfxPresentMode::Vsync)
-    {
-        return VK_PRESENT_MODE_FIFO_KHR;
-    }
-
-    if (requested == GfxPresentMode::Immediate)
+    const VkPresentModeKHR *pPreferred = PresentModePreferenceLut[static_cast<u32>(requested)];
+    for (u32 preferredIndex = 0u; preferredIndex < PresentModePreferenceCount; preferredIndex += 1u)
     {
         for (u32 i = 0u; i < modeCount; i += 1u)
         {
-            if (pModes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR)
+            if (pModes[i] == pPreferred[preferredIndex])
             {
-                return VK_PRESENT_MODE_IMMEDIATE_KHR;
+                return pModes[i];
             }
-        }
-        for (u32 i = 0u; i < modeCount; i += 1u)
-        {
-            if (pModes[i] == VK_PRESENT_MODE_MAILBOX_KHR)
-            {
-                return VK_PRESENT_MODE_MAILBOX_KHR;
-            }
-        }
-        return VK_PRESENT_MODE_FIFO_KHR;
-    }
-
-    for (u32 i = 0u; i < modeCount; i += 1u)
-    {
-        if (pModes[i] == VK_PRESENT_MODE_MAILBOX_KHR)
-        {
-            return VK_PRESENT_MODE_MAILBOX_KHR;
-        }
-    }
-
-    for (u32 i = 0u; i < modeCount; i += 1u)
-    {
-        if (pModes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR)
-        {
-            return VK_PRESENT_MODE_IMMEDIATE_KHR;
         }
     }
 
@@ -837,6 +718,8 @@ static GfxResult createOrRecreateSwapchain(GfxDevice *pDevice)
     vkResult = vkCreateSwapchainKHR(pDevice->hDevice, &createInfo, nullptr, &hNewSwapchain);
     if (vkResult != VK_SUCCESS)
     {
+        // oldSwapchain is retired even on failure and still owns the surface, so destroy it before any retry.
+        destroySwapchainObjects(pDevice);
         return mapVkResult(vkResult);
     }
 
@@ -942,23 +825,7 @@ static void transitionImageLayout(VkCommandBuffer hCmd, VkImage hImage,
     vkCmdPipelineBarrier2(hCmd, &depInfo);
 }
 
-static void waitTimelineValueRaw(VkDevice hDevice, VkSemaphore hSemaphore, u64 value)
-{
-    if (value == 0u)
-    {
-        return;
-    }
-
-    VkSemaphoreWaitInfo waitInfo{};
-    waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-    waitInfo.semaphoreCount = 1u;
-    waitInfo.pSemaphores = &hSemaphore;
-    waitInfo.pValues = &value;
-
-    vkWaitSemaphores(hDevice, &waitInfo, 0xFFFFFFFFFFFFFFFFull);
-}
-
-static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 extent)
+static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 extent, u32 colorCount)
 {
     VkViewport viewport{};
     viewport.x = 0.0f;
@@ -1002,7 +869,7 @@ static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 exte
     VkBool32 blendEnables[MaxColorAttachments];
     VkColorComponentFlags writeMasks[MaxColorAttachments];
     VkColorBlendEquationEXT blendEquations[MaxColorAttachments];
-    for (u32 i = 0u; i < MaxColorAttachments; i += 1u)
+    for (u32 i = 0u; i < colorCount; i += 1u)
     {
         blendEnables[i] = VK_FALSE;
         writeMasks[i] = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
@@ -1010,9 +877,9 @@ static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 exte
         blendEquations[i] = VkColorBlendEquationEXT{};
     }
 
-    vkCmdSetColorBlendEnableEXT(hCmd, 0u, 1u, blendEnables);
-    vkCmdSetColorBlendEquationEXT(hCmd, 0u, 1u, blendEquations);
-    vkCmdSetColorWriteMaskEXT(hCmd, 0u, 1u, writeMasks);
+    vkCmdSetColorBlendEnableEXT(hCmd, 0u, colorCount, blendEnables);
+    vkCmdSetColorBlendEquationEXT(hCmd, 0u, colorCount, blendEquations);
+    vkCmdSetColorWriteMaskEXT(hCmd, 0u, colorCount, writeMasks);
 }
 
 GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
@@ -1188,6 +1055,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     u32 selectedQueueFamily = 0u;
     bool selectedIsDiscrete = false;
     bool selectedSwapchainMaint1 = false;
+    u32 selectedTimestampBits = 0u;
     VkPhysicalDeviceProperties selectedProps{};
 
     for (u32 i = 0u; i < physDeviceCount; i += 1u)
@@ -1248,6 +1116,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
             selectedQueueFamily = candidateQueueFamily;
             selectedIsDiscrete = isDiscrete;
             selectedProps = props;
+            selectedTimestampBits = qfProps[candidateQueueFamily].timestampValidBits;
             selectedSwapchainMaint1 = hasSurfaceMaint1Instance &&
                 hasExtension(devExts, devExtCount, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
         }
@@ -1344,8 +1213,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     vkGetDeviceQueue(pDevice->hDevice, selectedQueueFamily, 0u, &pDevice->hQueue);
     pDevice->hasSwapchainMaintenance1 = enableSwapchainMaint1;
 
-    copyStringBounded(pDevice->caps.deviceName, static_cast<u32>(ARRAY_COUNT(pDevice->caps.deviceName)),
-                      selectedProps.deviceName);
+    stringCopyBounded(pDevice->caps.deviceName, ARRAY_COUNT(pDevice->caps.deviceName), selectedProps.deviceName);
     pDevice->caps.queueCount = 1u;
     pDevice->caps.maxPushDataSize = selectedProps.limits.maxPushConstantsSize;
     pDevice->caps.timestampPeriodNs = selectedProps.limits.timestampPeriod;
@@ -1355,7 +1223,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     pDevice->caps.supportsDescriptorHeap = false;
     pDevice->caps.supportsIndirectMeshDraw = false;
 
-    if (selectedProps.limits.timestampPeriod > 0.0f)
+    if (selectedTimestampBits > 0u)
     {
         VkQueryPoolCreateInfo queryPoolInfo{};
         queryPoolInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
@@ -1374,8 +1242,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
         ? GfxFormat::Bgra8Srgb
         : pDesc->swapchainFormat;
     pSwapchain->presentMode = VK_PRESENT_MODE_FIFO_KHR;
-    pSwapchain->vsync = pDesc->vsync;
-    pSwapchain->requestedPresentMode = pDesc->vsync ? GfxPresentMode::Vsync : GfxPresentMode::Mailbox;
+    pSwapchain->requestedPresentMode = pDesc->presentMode;
     pSwapchain->surfaceFormatCached = false;
     pSwapchain->presentModeDirty = true;
     pSwapchain->acquiredImageIndex = MaxSwapchainImages;
@@ -1495,23 +1362,6 @@ const GfxDeviceCaps *gfxGetDeviceCaps(const GfxDevice *pDevice)
     return &pDevice->caps;
 }
 
-glm::uvec2 gfxGetDrawableExtent(GfxDevice *pDevice, const PlatformNativeWindow *pNativeWindow)
-{
-    if ((pDevice == nullptr) || (pNativeWindow == nullptr))
-    {
-        return glm::uvec2(0u, 0u);
-    }
-
-    pDevice->requestedExtent = pNativeWindow->extent;
-
-    if (pDevice->swapchain.extent != pNativeWindow->extent)
-    {
-        pDevice->swapchain.recreateRequired = true;
-    }
-
-    return pNativeWindow->extent;
-}
-
 u32 gfxGetSwapchainImageCount(const GfxDevice *pDevice)
 {
     if (pDevice == nullptr)
@@ -1536,7 +1386,7 @@ static u32 findMemoryTypeIndex(VkPhysicalDevice hPhys, u32 typeFilter, VkMemoryP
         }
     }
 
-    return 0xFFFFFFFFu;
+    return InvalidMemoryTypeIndex;
 }
 
 GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType memoryType)
@@ -1567,7 +1417,7 @@ GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType mem
     VkMemoryRequirements memReqs{};
     vkGetBufferMemoryRequirements(pDevice->hDevice, hBuffer, &memReqs);
 
-    u32 memTypeIndex = 0xFFFFFFFFu;
+    u32 memTypeIndex = InvalidMemoryTypeIndex;
     if (memoryType == GfxMemoryType::CpuVisible)
     {
         const VkMemoryPropertyFlags preferred =
@@ -1575,7 +1425,7 @@ GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType mem
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         memTypeIndex = findMemoryTypeIndex(pDevice->hPhysicalDevice, memReqs.memoryTypeBits, preferred);
-        if (memTypeIndex == 0xFFFFFFFFu)
+        if (memTypeIndex == InvalidMemoryTypeIndex)
         {
             const VkMemoryPropertyFlags fallback =
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -1588,7 +1438,7 @@ GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType mem
                                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     }
 
-    if (memTypeIndex == 0xFFFFFFFFu)
+    if (memTypeIndex == InvalidMemoryTypeIndex)
     {
         vkDestroyBuffer(pDevice->hDevice, hBuffer, nullptr);
         return heap;
@@ -1780,7 +1630,6 @@ GfxResult gfxSetPresentMode(GfxDevice *pDevice, GfxPresentMode mode)
     }
 
     pDevice->swapchain.requestedPresentMode = mode;
-    pDevice->swapchain.vsync = (mode == GfxPresentMode::Vsync);
     pDevice->swapchain.presentModeDirty = true;
     pDevice->swapchain.recreateRequired = true;
     return GfxResult::Success;
@@ -1848,18 +1697,6 @@ void gfxDestroyTimelineSemaphore(GfxTimelineSemaphore *pSemaphore)
     }
 
     zeroBytes(pSemaphore, sizeof(GfxTimelineSemaphore));
-}
-
-u64 gfxTimelineCompletedValue(const GfxTimelineSemaphore *pSemaphore)
-{
-    if ((pSemaphore == nullptr) || (pSemaphore->pDevice == nullptr))
-    {
-        return 0u;
-    }
-
-    u64 value = 0u;
-    vkGetSemaphoreCounterValue(pSemaphore->pDevice->hDevice, pSemaphore->hSemaphore, &value);
-    return value;
 }
 
 void gfxWaitTimeline(GfxTimelinePoint point)
@@ -1997,6 +1834,21 @@ void gfxEndCommands(GfxCommandBuffer *pCommands)
         return;
     }
 
+    if (pCommands->hasAcquiredSwapchain)
+    {
+        // The dst stage must match the hRenderFinished signal stage so present waits for the layout transition.
+        transitionImageLayout(
+            pCommands->hCommandBuffer,
+            pCommands->pDevice->swapchain.hImages[pCommands->swapchainImageIndex],
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            0u
+        );
+    }
+
     vkEndCommandBuffer(pCommands->hCommandBuffer);
     pCommands->isRecording = false;
 }
@@ -2006,6 +1858,7 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
     GfxSwapchainFrame frame{};
     if ((pCommands == nullptr) || (pCommands->pDevice == nullptr) || (pNativeWindow == nullptr))
     {
+        frame.result = GfxResult::InvalidArgument;
         return frame;
     }
 
@@ -2030,9 +1883,15 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
     {
         if ((pSwapchain->hSwapchain == VK_NULL_HANDLE) || pSwapchain->recreateRequired)
         {
-            if (createOrRecreateSwapchain(pDevice) != GfxResult::Success)
+            frame.result = createOrRecreateSwapchain(pDevice);
+            if (frame.result == GfxResult::DeviceLost)
             {
                 return frame;
+            }
+            if (frame.result != GfxResult::Success)
+            {
+                pSwapchain->recreateRequired = true;
+                continue;
             }
             if ((pSwapchain->hSwapchain == VK_NULL_HANDLE) ||
                 (pSwapchain->extent.x == 0u) || (pSwapchain->extent.y == 0u))
@@ -2053,7 +1912,7 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
         const VkResult vkResult = vkAcquireNextImageKHR(
             pDevice->hDevice,
             pSwapchain->hSwapchain,
-            0xFFFFFFFFFFFFFFFFull,
+            InfiniteTimeoutNs,
             pContext->hImageAcquired,
             VK_NULL_HANDLE,
             &imageIndex
@@ -2067,6 +1926,7 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
 
         if ((vkResult != VK_SUCCESS) && (vkResult != VK_SUBOPTIMAL_KHR))
         {
+            frame.result = mapVkResult(vkResult);
             return frame;
         }
 
@@ -2108,17 +1968,26 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
     return frame;
 }
 
-bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
+GfxResult gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc, bool *pOutPresented)
 {
-    if ((pDevice == nullptr) || (pDesc == nullptr) || (pDesc->commandCount == 0u) || (pDesc->ppCommands == nullptr))
+    if ((pDevice == nullptr) || (pDesc == nullptr) || (pOutPresented == nullptr))
     {
-        return false;
+        return GfxResult::InvalidArgument;
+    }
+
+    *pOutPresented = false;
+
+    // One wait slot is reserved for the swapchain image-acquired semaphore.
+    if ((pDesc->ppCommands == nullptr) || (pDesc->commandCount == 0u) ||
+        (pDesc->commandCount > MaxCommandBuffersPerPool) || (pDesc->waitCount >= MaxSubmitWaits))
+    {
+        return GfxResult::InvalidArgument;
     }
 
     GfxSwapchain *pSwapchain = &pDevice->swapchain;
     if (!pSwapchain->acquired)
     {
-        return false;
+        return GfxResult::InvalidArgument;
     }
 
     const u32 imageIndex = pSwapchain->acquiredImageIndex;
@@ -2126,15 +1995,14 @@ bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
     GfxPresentContext *pContext = &pSwapchain->contexts[contextIndex];
 
     VkCommandBufferSubmitInfo cmdInfos[MaxCommandBuffersPerPool];
-    const u32 count = (pDesc->commandCount > MaxCommandBuffersPerPool) ? MaxCommandBuffersPerPool : pDesc->commandCount;
-    for (u32 i = 0u; i < count; i += 1u)
+    for (u32 i = 0u; i < pDesc->commandCount; i += 1u)
     {
         cmdInfos[i] = VkCommandBufferSubmitInfo{};
         cmdInfos[i].sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
         cmdInfos[i].commandBuffer = pDesc->ppCommands[i]->hCommandBuffer;
     }
 
-    VkSemaphoreSubmitInfo waitInfos[8];
+    VkSemaphoreSubmitInfo waitInfos[MaxSubmitWaits];
     u32 waitCount = 0u;
     waitInfos[waitCount] = VkSemaphoreSubmitInfo{};
     waitInfos[waitCount].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
@@ -2142,7 +2010,7 @@ bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
     waitInfos[waitCount].stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     waitCount += 1u;
 
-    for (u32 i = 0u; (i < pDesc->waitCount) && (waitCount < 8u); i += 1u)
+    for (u32 i = 0u; i < pDesc->waitCount; i += 1u)
     {
         if (pDesc->pWaits[i].pSemaphore == nullptr)
         {
@@ -2156,8 +2024,7 @@ bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
         waitCount += 1u;
     }
 
-    pSwapchain->nextPresentValue += 1u;
-    const u64 presentTimelineValue = pSwapchain->nextPresentValue;
+    const u64 presentTimelineValue = pSwapchain->nextPresentValue + 1u;
 
     VkSemaphoreSubmitInfo signalInfos[3];
     u32 signalCount = 0u;
@@ -2188,7 +2055,7 @@ bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
     submitInfo.waitSemaphoreInfoCount = waitCount;
     submitInfo.pWaitSemaphoreInfos = waitInfos;
-    submitInfo.commandBufferInfoCount = count;
+    submitInfo.commandBufferInfoCount = pDesc->commandCount;
     submitInfo.pCommandBufferInfos = cmdInfos;
     submitInfo.signalSemaphoreInfoCount = signalCount;
     submitInfo.pSignalSemaphoreInfos = signalInfos;
@@ -2198,21 +2065,23 @@ bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
     {
         platformLogError("vkQueueSubmit2 failed.");
         pSwapchain->acquired = false;
-        return false;
+        return mapVkResult(submitResult);
     }
 
+    pSwapchain->nextPresentValue = presentTimelineValue;
     pContext->completionValue = presentTimelineValue;
     pContext->isPending = true;
     pSwapchain->imageLastSubmitValue[imageIndex] = presentTimelineValue;
     pSwapchain->frameCounter += 1u;
 
     VkSwapchainPresentFenceInfoKHR presentFenceInfo{};
-    VkFence hPresentFence = pSwapchain->hImagePresentFence[imageIndex];
-    if (pDevice->hasSwapchainMaintenance1 && (hPresentFence != VK_NULL_HANDLE))
+    const VkFence hPresentFence = pSwapchain->hImagePresentFence[imageIndex];
+    const bool usePresentFence = pDevice->hasSwapchainMaintenance1 && (hPresentFence != VK_NULL_HANDLE);
+    if (usePresentFence)
     {
         if (pSwapchain->imagePresented[imageIndex])
         {
-            vkWaitForFences(pDevice->hDevice, 1u, &hPresentFence, VK_TRUE, 0xFFFFFFFFFFFFFFFFull);
+            vkWaitForFences(pDevice->hDevice, 1u, &hPresentFence, VK_TRUE, InfiniteTimeoutNs);
             vkResetFences(pDevice->hDevice, 1u, &hPresentFence);
             pSwapchain->imagePresented[imageIndex] = false;
         }
@@ -2223,9 +2092,7 @@ bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
 
     VkPresentInfoKHR presentInfo{};
     presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    presentInfo.pNext = (pDevice->hasSwapchainMaintenance1 && (hPresentFence != VK_NULL_HANDLE))
-        ? &presentFenceInfo
-        : nullptr;
+    presentInfo.pNext = usePresentFence ? &presentFenceInfo : nullptr;
     presentInfo.waitSemaphoreCount = 1u;
     presentInfo.pWaitSemaphores = &pSwapchain->hRenderFinished[imageIndex];
     presentInfo.swapchainCount = 1u;
@@ -2233,21 +2100,28 @@ bool gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc)
     presentInfo.pImageIndices = &imageIndex;
 
     const VkResult presentResult = vkQueuePresentKHR(pDevice->hQueue, &presentInfo);
-    if ((presentResult == VK_SUCCESS) || (presentResult == VK_SUBOPTIMAL_KHR))
-    {
-        if (pDevice->hasSwapchainMaintenance1 && (hPresentFence != VK_NULL_HANDLE))
-        {
-            pSwapchain->imagePresented[imageIndex] = true;
-        }
-    }
+    pSwapchain->acquired = false;
+    pSwapchain->acquiredImageIndex = MaxSwapchainImages;
+
+    // Out-of-date and surface-lost presents are still enqueued, so their fence and semaphore remain in use.
+    const bool wasPresented = (presentResult == VK_SUCCESS) || (presentResult == VK_SUBOPTIMAL_KHR);
+    const bool wasEnqueued = wasPresented || (presentResult == VK_ERROR_OUT_OF_DATE_KHR) ||
+                             (presentResult == VK_ERROR_SURFACE_LOST_KHR);
+    pSwapchain->imagePresented[imageIndex] = usePresentFence && wasEnqueued;
+
     if ((presentResult == VK_ERROR_OUT_OF_DATE_KHR) || (presentResult == VK_SUBOPTIMAL_KHR))
     {
         pSwapchain->recreateRequired = true;
     }
 
-    pSwapchain->acquired = false;
-    pSwapchain->acquiredImageIndex = MaxSwapchainImages;
-    return (presentResult == VK_SUCCESS) || (presentResult == VK_SUBOPTIMAL_KHR);
+    *pOutPresented = wasPresented;
+    if (wasPresented || (presentResult == VK_ERROR_OUT_OF_DATE_KHR))
+    {
+        return GfxResult::Success;
+    }
+
+    platformLogError("vkQueuePresentKHR failed.");
+    return mapVkResult(presentResult);
 }
 
 void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDesc)
@@ -2268,8 +2142,8 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
         colorAttachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         colorAttachments[i].imageView = pAtt->pRenderView->hImageView;
         colorAttachments[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colorAttachments[i].loadOp = toVkLoadOp(pAtt->load);
-        colorAttachments[i].storeOp = toVkStoreOp(pAtt->store);
+        colorAttachments[i].loadOp = LoadOpLut[static_cast<u32>(pAtt->load)];
+        colorAttachments[i].storeOp = StoreOpLut[static_cast<u32>(pAtt->store)];
         colorAttachments[i].clearValue.color.float32[0] = pAtt->clear.r;
         colorAttachments[i].clearValue.color.float32[1] = pAtt->clear.g;
         colorAttachments[i].clearValue.color.float32[2] = pAtt->clear.b;
@@ -2280,8 +2154,6 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
             renderExtent = pAtt->pRenderView->extent;
         }
     }
-
-    pCommands->pDevice->activeRenderExtent = renderExtent;
 
     VkRenderingInfo renderingInfo{};
     renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
@@ -2294,7 +2166,7 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
     renderingInfo.pColorAttachments = colorAttachments;
 
     vkCmdBeginRendering(pCommands->hCommandBuffer, &renderingInfo);
-    setDefaultGraphicsDynamicState(pCommands->hCommandBuffer, renderExtent);
+    setDefaultGraphicsDynamicState(pCommands->hCommandBuffer, renderExtent, count);
     pCommands->pActivePso = nullptr;
 }
 
@@ -2306,21 +2178,6 @@ void gfxEndRendering(GfxCommandBuffer *pCommands)
     }
 
     vkCmdEndRendering(pCommands->hCommandBuffer);
-
-    if (pCommands->hasAcquiredSwapchain)
-    {
-        GfxSwapchain *pSwapchain = &pCommands->pDevice->swapchain;
-        transitionImageLayout(
-            pCommands->hCommandBuffer,
-            pSwapchain->hImages[pCommands->swapchainImageIndex],
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_NONE,
-            0u
-        );
-    }
 }
 
 void gfxSetViewport(GfxCommandBuffer *pCommands, const GfxViewport *pViewport)
@@ -2545,7 +2402,7 @@ void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso)
     };
 
     vkCmdBindShadersEXT(pCommands->hCommandBuffer, 2u, stages, shaders);
-    vkCmdSetCullMode(pCommands->hCommandBuffer, toVkCullMode(pPso->cullMode));
+    vkCmdSetCullMode(pCommands->hCommandBuffer, CullModeLut[static_cast<u32>(pPso->cullMode)]);
 
     const u32 targetCount = (pPso->colorTargetCount > 0u) ? pPso->colorTargetCount : 1u;
     VkBool32 blendEnables[MaxColorAttachments];
@@ -2573,7 +2430,7 @@ void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso)
     pCommands->pActivePso = pPso;
 }
 
-void gfxDraw(GfxCommandBuffer *pCommands, const void *pRoot, u32 vertexCount,
+void gfxDraw(GfxCommandBuffer *pCommands, u64 rootAddress, u32 vertexCount,
              u32 instanceCount, u32 firstVertex, u32 firstInstance)
 {
     if (pCommands == nullptr)
@@ -2581,11 +2438,10 @@ void gfxDraw(GfxCommandBuffer *pCommands, const void *pRoot, u32 vertexCount,
         return;
     }
 
-    if ((pRoot != nullptr) && (pCommands->pActivePso != nullptr) &&
+    if ((rootAddress != 0u) && (pCommands->pActivePso != nullptr) &&
         (pCommands->pActivePso->hPipelineLayout != VK_NULL_HANDLE) &&
         (pCommands->pActivePso->pushDataSizeBytes >= sizeof(u64)))
     {
-        const u64 rootAddress = ptrToUint(pRoot);
         vkCmdPushConstants(
             pCommands->hCommandBuffer,
             pCommands->pActivePso->hPipelineLayout,

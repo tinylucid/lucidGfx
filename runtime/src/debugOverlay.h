@@ -4,8 +4,8 @@
 #include "shared/baseTypes.h"
 
 
-static constexpr u32 DebugOverlayMaxGlyphs = 512u;
-static constexpr u32 DebugOverlayFrameSlots = 2u;
+constexpr u32 DebugOverlayMaxGlyphs = 512u;
+constexpr u32 DebugOverlayFrameSlots = 2u;
 
 struct DebugOverlayMetrics
 {
@@ -29,15 +29,15 @@ struct DebugOverlay
     GfxDevice *pDevice = nullptr;
     GfxPso *pPso = nullptr;
     GfxGpuHeap fontHeap{};
-    GfxGpuHeap frameHeaps[DebugOverlayFrameSlots];
+    GfxGpuHeap frameHeaps[DebugOverlayFrameSlots]{};
     u32 activeFrameSlot = 0u;
     u32 glyphCount = 0u;
     glm::vec2 screenExtent{ 3840.0f, 2160.0f };
 };
 
 [[nodiscard]] bool debugOverlayCreate(GfxDevice *pDevice,
-                                      const u8 *pVertBlob, u64 vertSizeBytes,
-                                      const u8 *pFragBlob, u64 fragSizeBytes,
+                                      const GfxShaderStage *pVertexShader,
+                                      const GfxShaderStage *pFragmentShader,
                                       GfxFormat colorFormat,
                                       DebugOverlay *pOutOverlay);
 void debugOverlayDestroy(DebugOverlay *pOverlay);

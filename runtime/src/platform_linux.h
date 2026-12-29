@@ -1,6 +1,9 @@
 #pragma once
 
+#include "runtime/src/platform.h"
 #include "shared/baseTypes.h"
+
+#include <glm/vec2.hpp>
 
 
 struct wl_display;
@@ -50,7 +53,6 @@ struct PlatformWindow
     bool hasPendingSize = false;
     bool isConfigured = false;
     bool shouldClose = false;
-    bool wasResized = false;
 
     PlatformInputState input{};
 };

@@ -1,6 +1,7 @@
 #include "common/kitchenIo.h"
 #include "shared/baseTypes.h"
 
+#include <errno.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,7 +68,13 @@ static bool runProcess(const std::vector<std::string> &args)
         }
     }
 
-    if (!WIFEXITED(waitStatus) || (WEXITSTATUS(waitStatus) != 0))
+    if (WIFSIGNALED(waitStatus))
+    {
+        fprintf(stderr, "'%s' was terminated by signal %d.\n", argv[0], WTERMSIG(waitStatus));
+        return false;
+    }
+
+    if (WEXITSTATUS(waitStatus) != 0)
     {
         fprintf(stderr, "'%s' failed with exit status %d.\n", argv[0], WEXITSTATUS(waitStatus));
         return false;
@@ -227,10 +234,12 @@ int main(int argc, char **ppArgv)
         parseThreadGroupSize(jsonText, workgroupSize);
     }
 
+    bool depfileOk = true;
     if (pDepfile != nullptr)
     {
         std::vector<u8> depBytes;
-        if (kitchenReadEntireFile(tempDep, depBytes) && !depBytes.empty())
+        depfileOk = kitchenReadEntireFile(tempDep, depBytes) && !depBytes.empty();
+        if (depfileOk)
         {
             std::string depText(reinterpret_cast<const char*>(depBytes.data()), depBytes.size());
             const usize colonPos = depText.find(':');
@@ -238,13 +247,20 @@ int main(int argc, char **ppArgv)
             {
                 depText = std::string(pOutput) + depText.substr(colonPos);
             }
-            kitchenWriteFileAtomic(pDepfile, depText.data(), depText.size());
+            depfileOk = kitchenWriteFileAtomic(pDepfile, depText.data(), depText.size());
         }
     }
 
     unlink(tempSpv.c_str());
     unlink(tempJson.c_str());
     unlink(tempDep.c_str());
+
+    // A missing or stale depfile would silently break incremental shader rebuilds.
+    if (!depfileOk)
+    {
+        fprintf(stderr, "Failed to produce depfile '%s'.\n", pDepfile);
+        return 1;
+    }
 
     AssetShaderHeader header{};
     header.blob.magic = AssetMagicShdr;

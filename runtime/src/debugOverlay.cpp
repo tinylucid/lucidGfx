@@ -2,6 +2,7 @@
 
 #if defined(LUCID_DEBUG)
 
+#include "runtime/src/stringUtil.h"
 #include "shared/gpuAbi.h"
 
 
@@ -186,21 +187,6 @@ static u32 appendMsFromNs(char *pDst, u32 pos, u32 cap, u64 ns)
     return appendUint(pDst, pos, cap, frac);
 }
 
-static u32 getTextLength(const char *pText)
-{
-    if (pText == nullptr)
-    {
-        return 0u;
-    }
-
-    u32 len = 0u;
-    while (pText[len] != '\0')
-    {
-        len += 1u;
-    }
-    return len;
-}
-
 // Reinterpret mapped GPU heap bytes as typed ABI structs.
 static GpuDebugTextParams *asParamsPtr(u8 *pBytes)
 {
@@ -217,11 +203,6 @@ static u64 *asFontPtr(u8 *pBytes)
     return reinterpret_cast<u64*>(pBytes);
 }
 
-static void *u64ToRootPtr(u64 address)
-{
-    return reinterpret_cast<void*>(static_cast<uptr>(address));
-}
-
 static void pushGlyph(DebugOverlay *pOverlay, const GpuDebugTextGlyph &glyph)
 {
     if (pOverlay->glyphCount >= DebugOverlayMaxGlyphs)
@@ -236,12 +217,12 @@ static void pushGlyph(DebugOverlay *pOverlay, const GpuDebugTextGlyph &glyph)
 }
 
 bool debugOverlayCreate(GfxDevice *pDevice,
-                        const u8 *pVertBlob, u64 vertSizeBytes,
-                        const u8 *pFragBlob, u64 fragSizeBytes,
+                        const GfxShaderStage *pVertexShader,
+                        const GfxShaderStage *pFragmentShader,
                         GfxFormat colorFormat,
                         DebugOverlay *pOutOverlay)
 {
-    if ((pDevice == nullptr) || (pOutOverlay == nullptr))
+    if ((pDevice == nullptr) || (pVertexShader == nullptr) || (pFragmentShader == nullptr) || (pOutOverlay == nullptr))
     {
         return false;
     }
@@ -254,10 +235,8 @@ bool debugOverlayCreate(GfxDevice *pDevice,
     colorTarget.alphaBlend = true;
 
     GfxGraphicsPsoDesc psoDesc{};
-    psoDesc.vertex.pBlobBytes = pVertBlob;
-    psoDesc.vertex.blobSizeBytes = vertSizeBytes;
-    psoDesc.fragment.pBlobBytes = pFragBlob;
-    psoDesc.fragment.blobSizeBytes = fragSizeBytes;
+    psoDesc.vertex = *pVertexShader;
+    psoDesc.fragment = *pFragmentShader;
     psoDesc.pColorTargets = &colorTarget;
     psoDesc.colorTargetCount = 1u;
     psoDesc.depthFormat = GfxFormat::Undefined;
@@ -407,53 +386,53 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
 
     char gpuValue[96];
     gpuValue[0] = '\0';
-    appendStr(gpuValue, 0u, static_cast<u32>(ARRAY_COUNT(gpuValue)),
+    appendStr(gpuValue, 0u, ARRAY_COUNT(gpuValue),
               (pMetrics->pGpuName != nullptr) ? pMetrics->pGpuName : "Unknown GPU");
 
     char fpsValue[32];
     fpsValue[0] = '\0';
-    appendUint(fpsValue, 0u, static_cast<u32>(ARRAY_COUNT(fpsValue)), pMetrics->fps);
+    appendUint(fpsValue, 0u, ARRAY_COUNT(fpsValue), pMetrics->fps);
 
     char frameValue[32];
     frameValue[0] = '\0';
-    u32 pos = appendMsFromNs(frameValue, 0u, static_cast<u32>(ARRAY_COUNT(frameValue)), pMetrics->frameIntervalNs);
-    appendStr(frameValue, pos, static_cast<u32>(ARRAY_COUNT(frameValue)), " ms");
+    u32 pos = appendMsFromNs(frameValue, 0u, ARRAY_COUNT(frameValue), pMetrics->frameIntervalNs);
+    appendStr(frameValue, pos, ARRAY_COUNT(frameValue), " ms");
 
     char cpuValue[32];
     cpuValue[0] = '\0';
-    pos = appendMsFromNs(cpuValue, 0u, static_cast<u32>(ARRAY_COUNT(cpuValue)), pMetrics->cpuWorkNs);
-    appendStr(cpuValue, pos, static_cast<u32>(ARRAY_COUNT(cpuValue)), " ms");
+    pos = appendMsFromNs(cpuValue, 0u, ARRAY_COUNT(cpuValue), pMetrics->cpuWorkNs);
+    appendStr(cpuValue, pos, ARRAY_COUNT(cpuValue), " ms");
 
     char gpuTimeValue[32];
     gpuTimeValue[0] = '\0';
     if (pMetrics->gpuFrameNs > 0u)
     {
-        pos = appendMsFromNs(gpuTimeValue, 0u, static_cast<u32>(ARRAY_COUNT(gpuTimeValue)), pMetrics->gpuFrameNs);
-        appendStr(gpuTimeValue, pos, static_cast<u32>(ARRAY_COUNT(gpuTimeValue)), " ms");
+        pos = appendMsFromNs(gpuTimeValue, 0u, ARRAY_COUNT(gpuTimeValue), pMetrics->gpuFrameNs);
+        appendStr(gpuTimeValue, pos, ARRAY_COUNT(gpuTimeValue), " ms");
     }
     else
     {
-        appendStr(gpuTimeValue, 0u, static_cast<u32>(ARRAY_COUNT(gpuTimeValue)), "n/a");
+        appendStr(gpuTimeValue, 0u, ARRAY_COUNT(gpuTimeValue), "n/a");
     }
 
-    char resValue[32];
-    resValue[0] = '\0';
-    pos = appendUint(resValue, 0u, static_cast<u32>(ARRAY_COUNT(resValue)), static_cast<u64>(pMetrics->extent.x));
-    pos = appendStr(resValue, pos, static_cast<u32>(ARRAY_COUNT(resValue)), "x");
-    appendUint(resValue, pos, static_cast<u32>(ARRAY_COUNT(resValue)), static_cast<u64>(pMetrics->extent.y));
+    char resolutionValue[32];
+    resolutionValue[0] = '\0';
+    pos = appendUint(resolutionValue, 0u, ARRAY_COUNT(resolutionValue), static_cast<u64>(pMetrics->extent.x));
+    pos = appendStr(resolutionValue, pos, ARRAY_COUNT(resolutionValue), "x");
+    appendUint(resolutionValue, pos, ARRAY_COUNT(resolutionValue), static_cast<u64>(pMetrics->extent.y));
 
     char modeValue[32];
     modeValue[0] = '\0';
-    appendStr(modeValue, 0u, static_cast<u32>(ARRAY_COUNT(modeValue)),
+    appendStr(modeValue, 0u, ARRAY_COUNT(modeValue),
               (pMetrics->pPresentMode != nullptr) ? pMetrics->pPresentMode : "VSYNC");
 
-    char swpValue[32];
-    swpValue[0] = '\0';
-    appendUint(swpValue, 0u, static_cast<u32>(ARRAY_COUNT(swpValue)), static_cast<u64>(pMetrics->swapchainImageCount));
+    char imageCountValue[32];
+    imageCountValue[0] = '\0';
+    appendUint(imageCountValue, 0u, ARRAY_COUNT(imageCountValue), static_cast<u64>(pMetrics->swapchainImageCount));
 
-    char frmValue[32];
-    frmValue[0] = '\0';
-    appendUint(frmValue, 0u, static_cast<u32>(ARRAY_COUNT(frmValue)), pMetrics->frameIndex);
+    char frameIndexValue[32];
+    frameIndexValue[0] = '\0';
+    appendUint(frameIndexValue, 0u, ARRAY_COUNT(frameIndexValue), pMetrics->frameIndex);
 
     // Colors are packed 0xAABBGGRR.
     const u32 bgColor = 0xC818120Cu;
@@ -475,20 +454,20 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
         { "FRAME: ", frameValue, magentaKeyColor },
         { "CPU: ", cpuValue, greenKeyColor },
         { "GPU: ", gpuTimeValue, magentaKeyColor },
-        { "RES: ", resValue, greenKeyColor },
+        { "RES: ", resolutionValue, greenKeyColor },
         { "MODE: ", modeValue, greenKeyColor },
-        { "SWP: ", swpValue, greenKeyColor },
-        { "FRM: ", frmValue, greenKeyColor }
+        { "SWP: ", imageCountValue, greenKeyColor },
+        { "FRM: ", frameIndexValue, greenKeyColor }
     };
-    const u32 rowCount = static_cast<u32>(ARRAY_COUNT(rows));
+    const u32 rowCount = ARRAY_COUNT(rows);
 
-    u32 maxChars = 0u;
+    usize maxLineLength = 0u;
     for (u32 i = 0u; i < rowCount; i += 1u)
     {
-        const u32 lineChars = getTextLength(rows[i].pKey) + getTextLength(rows[i].pValue);
-        if (lineChars > maxChars)
+        const usize lineLength = stringLength(rows[i].pKey) + stringLength(rows[i].pValue);
+        if (lineLength > maxLineLength)
         {
-            maxChars = lineChars;
+            maxLineLength = lineLength;
         }
     }
 
@@ -499,7 +478,7 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
     const glm::vec2 origin(16.0f, 16.0f);
 
     const glm::vec2 boxSize(
-        (static_cast<f32>(maxChars) * charAdvance) + (pad.x * 2.0f),
+        (static_cast<f32>(maxLineLength) * charAdvance) + (pad.x * 2.0f),
         (static_cast<f32>(rowCount) * lineStep) + (pad.y * 2.0f) - (2.0f * scale)
     );
 
@@ -508,9 +487,9 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
     glm::vec2 textPos = origin + pad;
     for (u32 i = 0u; i < rowCount; i += 1u)
     {
-        const u32 keyLen = getTextLength(rows[i].pKey);
+        const usize keyLength = stringLength(rows[i].pKey);
         debugOverlayAddText(pOverlay, textPos, scale, rows[i].keyColor, rows[i].pKey);
-        debugOverlayAddText(pOverlay, glm::vec2(textPos.x + (static_cast<f32>(keyLen) * charAdvance), textPos.y),
+        debugOverlayAddText(pOverlay, glm::vec2(textPos.x + (static_cast<f32>(keyLength) * charAdvance), textPos.y),
                             scale, valueColor, rows[i].pValue);
         textPos.y += lineStep;
     }
@@ -520,23 +499,23 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
         { "PRESENT MODE: ", "V", greenKeyColor },
         { "QUIT: ", "ESC", greenKeyColor }
     };
-    const u32 hintCount = static_cast<u32>(ARRAY_COUNT(hints));
+    const u32 hintCount = ARRAY_COUNT(hints);
     const glm::vec2 hintPad(16.0f, 8.0f);
     const f32 hintGapX = 3.0f * charAdvance;
-    const f32 barH = charAdvance + (hintPad.y * 2.0f);
-    const f32 barY = pOverlay->screenExtent.y - barH;
+    const f32 barHeight = charAdvance + (hintPad.y * 2.0f);
+    const f32 barTop = pOverlay->screenExtent.y - barHeight;
 
-    debugOverlayAddRect(pOverlay, glm::vec2(0.0f, barY), glm::vec2(pOverlay->screenExtent.x, barH), bgColor);
+    debugOverlayAddRect(pOverlay, glm::vec2(0.0f, barTop), glm::vec2(pOverlay->screenExtent.x, barHeight), bgColor);
 
-    glm::vec2 hintPos(hintPad.x, barY + hintPad.y);
+    glm::vec2 hintPos(hintPad.x, barTop + hintPad.y);
     for (u32 i = 0u; i < hintCount; i += 1u)
     {
-        const u32 keyLen = getTextLength(hints[i].pKey);
-        const u32 valueLen = getTextLength(hints[i].pValue);
+        const usize keyLength = stringLength(hints[i].pKey);
+        const usize valueLength = stringLength(hints[i].pValue);
         debugOverlayAddText(pOverlay, hintPos, scale, hints[i].keyColor, hints[i].pKey);
-        hintPos.x += static_cast<f32>(keyLen) * charAdvance;
+        hintPos.x += static_cast<f32>(keyLength) * charAdvance;
         debugOverlayAddText(pOverlay, hintPos, scale, valueColor, hints[i].pValue);
-        hintPos.x += (static_cast<f32>(valueLen) * charAdvance) + hintGapX;
+        hintPos.x += (static_cast<f32>(valueLength) * charAdvance) + hintGapX;
     }
 }
 
@@ -557,7 +536,7 @@ void debugOverlayDraw(DebugOverlay *pOverlay, GfxCommandBuffer *pCommands)
     pParams->pad0 = 0u;
 
     gfxBindPso(pCommands, pOverlay->pPso);
-    gfxDraw(pCommands, u64ToRootPtr(pHeap->gpuAddress), 6u, pOverlay->glyphCount, 0u, 0u);
+    gfxDraw(pCommands, pHeap->gpuAddress, 6u, pOverlay->glyphCount, 0u, 0u);
 }
 
 #endif

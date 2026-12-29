@@ -1,9 +1,9 @@
 #include "runtime/src/platform.h"
+#include "runtime/src/stringUtil.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -23,6 +23,8 @@ static void writeLineFd(i32 fd, const char *pMessage);
 static void releaseKeyboard(PlatformWindow *pWindow);
 static void releasePointer(PlatformWindow *pWindow);
 static void releaseXkbState(PlatformWindow *pWindow);
+static void updateSurfaceGeometry(PlatformWindow *pWindow);
+static bool failDisplayConnection(PlatformWindow *pWindow);
 
 static void onSurfaceEnter(void *pData, wl_surface *pSurface, wl_output *pOutput);
 static void onSurfaceLeave(void *pData, wl_surface *pSurface, wl_output *pOutput);
@@ -124,10 +126,15 @@ static constexpr wl_registry_listener s_registryListener =
     onRegistryGlobalRemove
 };
 
-// Reinterpret Wayland listener user-data pointer back to PlatformWindow.
 static PlatformWindow *asWindow(void *pData)
 {
-    return reinterpret_cast<PlatformWindow*>(pData);
+    return static_cast<PlatformWindow*>(pData);
+}
+
+// Address of a host pointer, for alignment math only.
+static u64 toAddress(const void *pPtr)
+{
+    return static_cast<u64>(reinterpret_cast<uptr>(pPtr));
 }
 
 static void writeAllFd(i32 fd, const char *pMessage, usize length)
@@ -155,7 +162,7 @@ static void writeLineFd(i32 fd, const char *pMessage)
         return;
     }
 
-    const usize length = strlen(pMessage);
+    const usize length = stringLength(pMessage);
     writeAllFd(fd, pMessage, length);
     const char newline = '\n';
     writeAllFd(fd, &newline, 1u);
@@ -207,12 +214,7 @@ static void updateSurfaceGeometry(PlatformWindow *pWindow)
         pWindow->bufferScale = 1u;
     }
 
-    const glm::uvec2 newExtent = pWindow->logicalExtent * pWindow->bufferScale;
-    if (newExtent != pWindow->extent)
-    {
-        pWindow->extent = newExtent;
-        pWindow->wasResized = true;
-    }
+    pWindow->extent = pWindow->logicalExtent * pWindow->bufferScale;
 }
 
 static void onSurfaceEnter(void *pData, wl_surface *pSurface, wl_output *pOutput)
@@ -308,7 +310,7 @@ static void onKeyboardKeymap(void *pData, wl_keyboard *pKeyboard, u32 format, i3
     }
 
     const char *pKeymapText = static_cast<const char*>(pMapped);
-    const usize keymapLength = strnlen(pKeymapText, static_cast<usize>(size));
+    const usize keymapLength = stringLengthBounded(pKeymapText, static_cast<usize>(size));
     xkb_keymap *pKeymap = xkb_keymap_new_from_buffer(
         pWindow->pXkbContext,
         pKeymapText,
@@ -492,14 +494,14 @@ static void onRegistryGlobal(void *pData, wl_registry *pRegistry, u32 name, cons
 {
     PlatformWindow *pWindow = asWindow(pData);
 
-    if (strcmp(pInterface, wl_compositor_interface.name) == 0)
+    if (stringEquals(pInterface, wl_compositor_interface.name))
     {
         const u32 bindVersion = (version < 6u) ? version : 6u;
         pWindow->pCompositor = static_cast<wl_compositor*>(
             wl_registry_bind(pRegistry, name, &wl_compositor_interface, bindVersion)
         );
     }
-    else if (strcmp(pInterface, xdg_wm_base_interface.name) == 0)
+    else if (stringEquals(pInterface, xdg_wm_base_interface.name))
     {
         const u32 bindVersion = (version < 2u) ? version : 2u;
         pWindow->pXdgWmBase = static_cast<xdg_wm_base*>(
@@ -510,13 +512,13 @@ static void onRegistryGlobal(void *pData, wl_registry *pRegistry, u32 name, cons
             xdg_wm_base_add_listener(pWindow->pXdgWmBase, &s_xdgWmBaseListener, pWindow);
         }
     }
-    else if (strcmp(pInterface, zxdg_decoration_manager_v1_interface.name) == 0)
+    else if (stringEquals(pInterface, zxdg_decoration_manager_v1_interface.name))
     {
         pWindow->pDecorationManager = static_cast<zxdg_decoration_manager_v1*>(
             wl_registry_bind(pRegistry, name, &zxdg_decoration_manager_v1_interface, 1u)
         );
     }
-    else if (strcmp(pInterface, wl_seat_interface.name) == 0)
+    else if (stringEquals(pInterface, wl_seat_interface.name))
     {
         const u32 bindVersion = (version < 5u) ? version : 5u;
         pWindow->pSeat = static_cast<wl_seat*>(
@@ -547,7 +549,6 @@ PlatformResult platformCreateWindow(const PlatformWindowDesc *pDesc, PlatformWin
     pOutWindow->shouldClose = false;
     pOutWindow->isConfigured = false;
     pOutWindow->hasPendingSize = false;
-    pOutWindow->wasResized = false;
 
     pOutWindow->pXkbContext = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     if (pOutWindow->pXkbContext == nullptr)
@@ -726,6 +727,13 @@ void platformDestroyWindow(PlatformWindow *pWindow)
     releaseXkbState(pWindow);
 }
 
+static bool failDisplayConnection(PlatformWindow *pWindow)
+{
+    platformLogError("Wayland display connection failed.");
+    pWindow->shouldClose = true;
+    return false;
+}
+
 bool platformPumpEvents(PlatformWindow *pWindow)
 {
     if ((pWindow == nullptr) || (pWindow->pDisplay == nullptr))
@@ -739,16 +747,14 @@ bool platformPumpEvents(PlatformWindow *pWindow)
     {
         if (wl_display_dispatch_pending(pWindow->pDisplay) < 0)
         {
-            pWindow->shouldClose = true;
-            return false;
+            return failDisplayConnection(pWindow);
         }
     }
 
     if ((wl_display_flush(pWindow->pDisplay) < 0) && (errno != EAGAIN))
     {
         wl_display_cancel_read(pWindow->pDisplay);
-        pWindow->shouldClose = true;
-        return false;
+        return failDisplayConnection(pWindow);
     }
 
     pollfd descriptor{};
@@ -760,8 +766,7 @@ bool platformPumpEvents(PlatformWindow *pWindow)
     {
         if (wl_display_read_events(pWindow->pDisplay) < 0)
         {
-            pWindow->shouldClose = true;
-            return false;
+            return failDisplayConnection(pWindow);
         }
     }
     else
@@ -771,8 +776,7 @@ bool platformPumpEvents(PlatformWindow *pWindow)
 
     if (wl_display_dispatch_pending(pWindow->pDisplay) < 0)
     {
-        pWindow->shouldClose = true;
-        return false;
+        return failDisplayConnection(pWindow);
     }
 
     return !pWindow->shouldClose;
@@ -790,18 +794,6 @@ PlatformNativeWindow platformGetNativeWindow(const PlatformWindow *pWindow)
     native.pWaylandSurface = pWindow->pSurface;
     native.extent = pWindow->extent;
     return native;
-}
-
-bool platformConsumeResizeFlag(PlatformWindow *pWindow)
-{
-    if (pWindow == nullptr)
-    {
-        return false;
-    }
-
-    const bool resized = pWindow->wasResized;
-    pWindow->wasResized = false;
-    return resized;
 }
 
 PlatformInputState platformGetInputState(const PlatformWindow *pWindow)
@@ -872,9 +864,8 @@ PlatformResult platformReadEntireFile(const char *pPath, void *pDstBuffer, u64 d
 
     const u64 fileSizeBytes = static_cast<u64>(fileStat.st_size);
     const u64 safeAlign = (alignment == 0u) ? 1u : alignment;
-    const uptr baseAddress = reinterpret_cast<uptr>(pDstBuffer);
-    const uptr alignedAddress = alignUp64(static_cast<u64>(baseAddress), safeAlign);
-    const u64 leadingPadBytes = static_cast<u64>(alignedAddress - baseAddress);
+    const u64 baseAddress = toAddress(pDstBuffer);
+    const u64 leadingPadBytes = alignUp64(baseAddress, safeAlign) - baseAddress;
 
     if ((leadingPadBytes > dstCapacityBytes) || (fileSizeBytes > (dstCapacityBytes - leadingPadBytes)))
     {
@@ -928,7 +919,7 @@ void platformSleepUntilNs(u64 targetTimeNs)
 {
     timespec deadline{};
     deadline.tv_sec = static_cast<time_t>(targetTimeNs / NanosPerSecond);
-    deadline.tv_nsec = static_cast<long>(targetTimeNs % NanosPerSecond);
+    deadline.tv_nsec = static_cast<i64>(targetTimeNs % NanosPerSecond);
 
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr) == EINTR)
     {

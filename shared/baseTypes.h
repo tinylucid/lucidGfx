@@ -29,7 +29,7 @@ typedef uintptr_t uptr;
     T(T&&) = delete; \
     T& operator=(T&&) = delete
 
-#define ARRAY_COUNT(arr) (sizeof(arr) / sizeof((arr)[0]))
+#define ARRAY_COUNT(arr) (static_cast<u32>(sizeof(arr) / sizeof((arr)[0])))
 
 constexpr u32 alignUp32(u32 value, u32 alignment)
 {
@@ -47,7 +47,7 @@ constexpr u64 alignUp64(u64 value, u64 alignment)
 constexpr u32 AssetMagicShdr = 0x52444853u; // 'SHDR'
 constexpr u32 AssetMagicMesh = 0x4853454Du; // 'MESH'
 
-constexpr u32 AssetFormatVersionShdr = 1u;
+constexpr u32 AssetFormatVersionShdr = 2u;
 constexpr u32 AssetFormatVersionMesh = 1u;
 
 constexpr u32 AssetDiskAlignmentBytes = 4096u;
