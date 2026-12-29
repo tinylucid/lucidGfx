@@ -1,6 +1,47 @@
 find_package(Vulkan REQUIRED)
 find_package(PkgConfig REQUIRED)
 
+pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
+pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
+
+find_program(WAYLAND_SCANNER_EXECUTABLE NAMES wayland-scanner REQUIRED)
+pkg_get_variable(WAYLAND_PROTOCOLS_DATADIR wayland-protocols pkgdatadir)
+
+set(XDG_SHELL_XML "${WAYLAND_PROTOCOLS_DATADIR}/stable/xdg-shell/xdg-shell.xml")
+set(XDG_SHELL_HEADER "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h")
+set(XDG_SHELL_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.c")
+
+set(XDG_DECOR_XML "${WAYLAND_PROTOCOLS_DATADIR}/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml")
+set(XDG_DECOR_HEADER "${CMAKE_CURRENT_BINARY_DIR}/xdg-decoration-unstable-v1-client-protocol.h")
+set(XDG_DECOR_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/xdg-decoration-unstable-v1-client-protocol.c")
+
+add_custom_command(
+    OUTPUT "${XDG_SHELL_HEADER}" "${XDG_SHELL_SOURCE}"
+    COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" client-header "${XDG_SHELL_XML}" "${XDG_SHELL_HEADER}"
+    COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" private-code "${XDG_SHELL_XML}" "${XDG_SHELL_SOURCE}"
+    DEPENDS "${XDG_SHELL_XML}"
+    COMMENT "Generating xdg-shell Wayland protocol"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "${XDG_DECOR_HEADER}" "${XDG_DECOR_SOURCE}"
+    COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" client-header "${XDG_DECOR_XML}" "${XDG_DECOR_HEADER}"
+    COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" private-code "${XDG_DECOR_XML}" "${XDG_DECOR_SOURCE}"
+    DEPENDS "${XDG_DECOR_XML}"
+    COMMENT "Generating xdg-decoration Wayland protocol"
+    VERBATIM
+)
+
+add_library(lucid_xdg_shell STATIC
+    "${XDG_SHELL_SOURCE}"
+    "${XDG_SHELL_HEADER}"
+    "${XDG_DECOR_SOURCE}"
+    "${XDG_DECOR_HEADER}"
+)
+target_include_directories(lucid_xdg_shell PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(lucid_xdg_shell PUBLIC PkgConfig::WAYLAND_CLIENT)
 
 # volk (compiled directly from submodule; links only Vulkan::Headers + libdl)
 set(VOLK_DIR "${CMAKE_SOURCE_DIR}/third_party/runtime/volk")
@@ -29,18 +70,23 @@ target_compile_definitions(lucid_glm INTERFACE
 # lucidGfx runtime executable
 add_executable(lucid_runtime
     src/main.cpp
-    src/gfxShader.cpp
+    src/platform_linux.cpp
+    src/gfx.cpp
 )
 
 target_link_libraries(lucid_runtime PRIVATE
     lucid_shared
     lucid_volk
     lucid_glm
+    lucid_xdg_shell
+    PkgConfig::WAYLAND_CLIENT
+    PkgConfig::XKBCOMMON
 )
 
 target_compile_definitions(lucid_runtime PRIVATE
     $<$<CONFIG:Debug>:LUCID_DEBUG=1>
     $<$<CONFIG:Release>:LUCID_RELEASE=1>
+    LUCID_SHADER_DIR="${CMAKE_SOURCE_DIR}/cooked/shaders"
 )
 
 target_compile_options(lucid_runtime PRIVATE

@@ -59,7 +59,8 @@ enum class AssetShaderStage : u32
     Task = 1u,
     Mesh = 2u,
     Fragment = 3u,
-    Count = 4u
+    Vertex = 4u,
+    Count = 5u
 };
 
 struct alignas(16) AssetBlobHeader
