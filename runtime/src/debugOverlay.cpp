@@ -321,7 +321,7 @@ void debugOverlayDestroy(DebugOverlay *pOverlay)
     pOverlay->glyphCount = 0u;
 }
 
-void debugOverlayBeginFrame(DebugOverlay *pOverlay, u32 frameSlot, u32 screenWidth, u32 screenHeight)
+void debugOverlayBeginFrame(DebugOverlay *pOverlay, u32 frameSlot, glm::uvec2 screenExtent)
 {
     if (pOverlay == nullptr)
     {
@@ -330,11 +330,13 @@ void debugOverlayBeginFrame(DebugOverlay *pOverlay, u32 frameSlot, u32 screenWid
 
     pOverlay->activeFrameSlot = frameSlot % DebugOverlayFrameSlots;
     pOverlay->glyphCount = 0u;
-    pOverlay->screenWidth = static_cast<f32>((screenWidth == 0u) ? 1u : screenWidth);
-    pOverlay->screenHeight = static_cast<f32>((screenHeight == 0u) ? 1u : screenHeight);
+    pOverlay->screenExtent = glm::vec2(
+        static_cast<f32>((screenExtent.x == 0u) ? 1u : screenExtent.x),
+        static_cast<f32>((screenExtent.y == 0u) ? 1u : screenExtent.y)
+    );
 }
 
-void debugOverlayAddRect(DebugOverlay *pOverlay, f32 posX, f32 posY, f32 width, f32 height, u32 colorRgba)
+void debugOverlayAddRect(DebugOverlay *pOverlay, glm::vec2 pos, glm::vec2 size, u32 colorRgba)
 {
     if (pOverlay == nullptr)
     {
@@ -342,16 +344,16 @@ void debugOverlayAddRect(DebugOverlay *pOverlay, f32 posX, f32 posY, f32 width, 
     }
 
     GpuDebugTextGlyph glyph{};
-    glyph.posX = posX;
-    glyph.posY = posY;
-    glyph.sizeX = width;
-    glyph.sizeY = height;
+    glyph.posX = pos.x;
+    glyph.posY = pos.y;
+    glyph.sizeX = size.x;
+    glyph.sizeY = size.y;
     glyph.glyphIndex = SolidRectGlyphIndex;
     glyph.colorRgba = colorRgba;
     pushGlyph(pOverlay, glyph);
 }
 
-void debugOverlayAddText(DebugOverlay *pOverlay, f32 posX, f32 posY, f32 scale, u32 colorRgba, const char *pText)
+void debugOverlayAddText(DebugOverlay *pOverlay, glm::vec2 pos, f32 scale, u32 colorRgba, const char *pText)
 {
     if ((pOverlay == nullptr) || (pText == nullptr))
     {
@@ -359,8 +361,7 @@ void debugOverlayAddText(DebugOverlay *pOverlay, f32 posX, f32 posY, f32 scale, 
     }
 
     const f32 glyphSize = 8.0f * scale;
-    f32 cursorX = posX;
-    f32 cursorY = posY;
+    glm::vec2 cursor = pos;
 
     u32 index = 0u;
     while (pText[index] != '\0')
@@ -370,22 +371,22 @@ void debugOverlayAddText(DebugOverlay *pOverlay, f32 posX, f32 posY, f32 scale, 
 
         if (ch == '\n')
         {
-            cursorX = posX;
-            cursorY += glyphSize + (2.0f * scale);
+            cursor.x = pos.x;
+            cursor.y += glyphSize + (2.0f * scale);
             continue;
         }
 
         if ((ch < FirstAsciiChar) || (ch > LastAsciiChar))
         {
-            cursorX += glyphSize;
+            cursor.x += glyphSize;
             continue;
         }
 
         if (ch != ' ')
         {
             GpuDebugTextGlyph glyph{};
-            glyph.posX = cursorX;
-            glyph.posY = cursorY;
+            glyph.posX = cursor.x;
+            glyph.posY = cursor.y;
             glyph.sizeX = glyphSize;
             glyph.sizeY = glyphSize;
             glyph.glyphIndex = static_cast<u32>(ch - FirstAsciiChar);
@@ -393,7 +394,7 @@ void debugOverlayAddText(DebugOverlay *pOverlay, f32 posX, f32 posY, f32 scale, 
             pushGlyph(pOverlay, glyph);
         }
 
-        cursorX += glyphSize;
+        cursor.x += glyphSize;
     }
 }
 
@@ -437,9 +438,9 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
 
     char resValue[32];
     resValue[0] = '\0';
-    pos = appendUint(resValue, 0u, static_cast<u32>(ARRAY_COUNT(resValue)), static_cast<u64>(pMetrics->width));
+    pos = appendUint(resValue, 0u, static_cast<u32>(ARRAY_COUNT(resValue)), static_cast<u64>(pMetrics->extent.x));
     pos = appendStr(resValue, pos, static_cast<u32>(ARRAY_COUNT(resValue)), "x");
-    appendUint(resValue, pos, static_cast<u32>(ARRAY_COUNT(resValue)), static_cast<u64>(pMetrics->height));
+    appendUint(resValue, pos, static_cast<u32>(ARRAY_COUNT(resValue)), static_cast<u64>(pMetrics->extent.y));
 
     char modeValue[32];
     modeValue[0] = '\0';
@@ -494,25 +495,24 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
     const f32 scale = 2.0f;
     const f32 charAdvance = 8.0f * scale;
     const f32 lineStep = 10.0f * scale;
-    const f32 padX = 12.0f;
-    const f32 padY = 10.0f;
-    const f32 originX = 16.0f;
-    const f32 originY = 16.0f;
+    const glm::vec2 pad(12.0f, 10.0f);
+    const glm::vec2 origin(16.0f, 16.0f);
 
-    const f32 boxW = (static_cast<f32>(maxChars) * charAdvance) + (padX * 2.0f);
-    const f32 boxH = (static_cast<f32>(rowCount) * lineStep) + (padY * 2.0f) - (2.0f * scale);
+    const glm::vec2 boxSize(
+        (static_cast<f32>(maxChars) * charAdvance) + (pad.x * 2.0f),
+        (static_cast<f32>(rowCount) * lineStep) + (pad.y * 2.0f) - (2.0f * scale)
+    );
 
-    debugOverlayAddRect(pOverlay, originX, originY, boxW, boxH, bgColor);
+    debugOverlayAddRect(pOverlay, origin, boxSize, bgColor);
 
-    const f32 textX = originX + padX;
-    f32 textY = originY + padY;
+    glm::vec2 textPos = origin + pad;
     for (u32 i = 0u; i < rowCount; i += 1u)
     {
         const u32 keyLen = getTextLength(rows[i].pKey);
-        debugOverlayAddText(pOverlay, textX, textY, scale, rows[i].keyColor, rows[i].pKey);
-        debugOverlayAddText(pOverlay, textX + (static_cast<f32>(keyLen) * charAdvance),
-                            textY, scale, valueColor, rows[i].pValue);
-        textY += lineStep;
+        debugOverlayAddText(pOverlay, textPos, scale, rows[i].keyColor, rows[i].pKey);
+        debugOverlayAddText(pOverlay, glm::vec2(textPos.x + (static_cast<f32>(keyLen) * charAdvance), textPos.y),
+                            scale, valueColor, rows[i].pValue);
+        textPos.y += lineStep;
     }
 
     const MetricRow hints[] =
@@ -521,24 +521,22 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
         { "QUIT: ", "ESC", greenKeyColor }
     };
     const u32 hintCount = static_cast<u32>(ARRAY_COUNT(hints));
-    const f32 hintPadX = 16.0f;
-    const f32 hintPadY = 8.0f;
+    const glm::vec2 hintPad(16.0f, 8.0f);
     const f32 hintGapX = 3.0f * charAdvance;
-    const f32 barH = charAdvance + (hintPadY * 2.0f);
-    const f32 barY = pOverlay->screenHeight - barH;
+    const f32 barH = charAdvance + (hintPad.y * 2.0f);
+    const f32 barY = pOverlay->screenExtent.y - barH;
 
-    debugOverlayAddRect(pOverlay, 0.0f, barY, pOverlay->screenWidth, barH, bgColor);
+    debugOverlayAddRect(pOverlay, glm::vec2(0.0f, barY), glm::vec2(pOverlay->screenExtent.x, barH), bgColor);
 
-    f32 hintX = hintPadX;
-    const f32 hintY = barY + hintPadY;
+    glm::vec2 hintPos(hintPad.x, barY + hintPad.y);
     for (u32 i = 0u; i < hintCount; i += 1u)
     {
         const u32 keyLen = getTextLength(hints[i].pKey);
         const u32 valueLen = getTextLength(hints[i].pValue);
-        debugOverlayAddText(pOverlay, hintX, hintY, scale, hints[i].keyColor, hints[i].pKey);
-        hintX += static_cast<f32>(keyLen) * charAdvance;
-        debugOverlayAddText(pOverlay, hintX, hintY, scale, valueColor, hints[i].pValue);
-        hintX += (static_cast<f32>(valueLen) * charAdvance) + hintGapX;
+        debugOverlayAddText(pOverlay, hintPos, scale, hints[i].keyColor, hints[i].pKey);
+        hintPos.x += static_cast<f32>(keyLen) * charAdvance;
+        debugOverlayAddText(pOverlay, hintPos, scale, valueColor, hints[i].pValue);
+        hintPos.x += (static_cast<f32>(valueLen) * charAdvance) + hintGapX;
     }
 }
 
@@ -553,8 +551,8 @@ void debugOverlayDraw(DebugOverlay *pOverlay, GfxCommandBuffer *pCommands)
     GpuDebugTextParams *pParams = asParamsPtr(pHeap->pCpu);
     pParams->fontBda = pOverlay->fontHeap.gpuAddress;
     pParams->glyphsBda = pHeap->gpuAddress + sizeof(GpuDebugTextParams);
-    pParams->screenWidth = pOverlay->screenWidth;
-    pParams->screenHeight = pOverlay->screenHeight;
+    pParams->screenWidth = pOverlay->screenExtent.x;
+    pParams->screenHeight = pOverlay->screenExtent.y;
     pParams->glyphCount = pOverlay->glyphCount;
     pParams->pad0 = 0u;
 

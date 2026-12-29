@@ -34,8 +34,7 @@ struct GfxRenderView
     VkImage hImage = VK_NULL_HANDLE;
     VkImageView hImageView = VK_NULL_HANDLE;
     GfxFormat format = GfxFormat::Undefined;
-    u32 width = 0u;
-    u32 height = 0u;
+    glm::uvec2 extent{ 0u, 0u };
 };
 
 struct GfxTimelineSemaphore
@@ -116,8 +115,7 @@ struct GfxSwapchain
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
     GfxPresentMode requestedPresentMode = GfxPresentMode::Vsync;
     GfxFormat format = GfxFormat::Bgra8Srgb;
-    u32 width = 0u;
-    u32 height = 0u;
+    glm::uvec2 extent{ 0u, 0u };
     u32 imageCount = 0u;
     u32 desiredImageCount = 3u;
     u32 acquiredImageIndex = MaxSwapchainImages;
@@ -158,8 +156,8 @@ struct GfxDevice
 
     GfxDeviceCaps caps{};
     GfxSwapchain swapchain{};
-    GfxUint2 requestedExtent{};
-    GfxUint2 activeRenderExtent{};
+    glm::uvec2 requestedExtent{ 0u, 0u };
+    glm::uvec2 activeRenderExtent{ 0u, 0u };
     VkQueryPool hTimestampQueryPool = VK_NULL_HANDLE;
     bool timestampValid[MaxTimestampSlots];
 
@@ -846,8 +844,7 @@ static GfxResult createOrRecreateSwapchain(GfxDevice *pDevice)
     retireCurrentSwapchain(pDevice);
 
     pSwapchain->hSwapchain = hNewSwapchain;
-    pSwapchain->width = extent.width;
-    pSwapchain->height = extent.height;
+    pSwapchain->extent = glm::uvec2(extent.width, extent.height);
 
     u32 actualImageCount = MaxSwapchainImages;
     vkResult = vkGetSwapchainImagesKHR(pDevice->hDevice, hNewSwapchain, &actualImageCount, pSwapchain->hImages);
@@ -883,8 +880,7 @@ static GfxResult createOrRecreateSwapchain(GfxDevice *pDevice)
 
         pSwapchain->views[i].hImage = pSwapchain->hImages[i];
         pSwapchain->views[i].format = actualFormat;
-        pSwapchain->views[i].width = extent.width;
-        pSwapchain->views[i].height = extent.height;
+        pSwapchain->views[i].extent = pSwapchain->extent;
 
         VkSemaphoreCreateInfo semInfo{};
         semInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
@@ -962,21 +958,21 @@ static void waitTimelineValueRaw(VkDevice hDevice, VkSemaphore hSemaphore, u64 v
     vkWaitSemaphores(hDevice, &waitInfo, 0xFFFFFFFFFFFFFFFFull);
 }
 
-static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, u32 width, u32 height)
+static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 extent)
 {
     VkViewport viewport{};
     viewport.x = 0.0f;
     viewport.y = 0.0f;
-    viewport.width = static_cast<f32>(width);
-    viewport.height = static_cast<f32>(height);
+    viewport.width = static_cast<f32>(extent.x);
+    viewport.height = static_cast<f32>(extent.y);
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
 
     VkRect2D scissor{};
     scissor.offset.x = 0;
     scissor.offset.y = 0;
-    scissor.extent.width = width;
-    scissor.extent.height = height;
+    scissor.extent.width = extent.x;
+    scissor.extent.height = extent.y;
 
     vkCmdSetViewportWithCount(hCmd, 1u, &viewport);
     vkCmdSetScissorWithCount(hCmd, 1u, &scissor);
@@ -1371,8 +1367,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
         }
     }
 
-    pDevice->requestedExtent.x = pDesc->pNativeWindow->width;
-    pDevice->requestedExtent.y = pDesc->pNativeWindow->height;
+    pDevice->requestedExtent = pDesc->pNativeWindow->extent;
 
     GfxSwapchain *pSwapchain = &pDevice->swapchain;
     pSwapchain->format = (pDesc->swapchainFormat == GfxFormat::Undefined)
@@ -1500,25 +1495,21 @@ const GfxDeviceCaps *gfxGetDeviceCaps(const GfxDevice *pDevice)
     return &pDevice->caps;
 }
 
-GfxUint2 gfxGetDrawableExtent(GfxDevice *pDevice, const PlatformNativeWindow *pNativeWindow)
+glm::uvec2 gfxGetDrawableExtent(GfxDevice *pDevice, const PlatformNativeWindow *pNativeWindow)
 {
-    GfxUint2 out{};
     if ((pDevice == nullptr) || (pNativeWindow == nullptr))
     {
-        return out;
+        return glm::uvec2(0u, 0u);
     }
 
-    pDevice->requestedExtent.x = pNativeWindow->width;
-    pDevice->requestedExtent.y = pNativeWindow->height;
+    pDevice->requestedExtent = pNativeWindow->extent;
 
-    if ((pDevice->swapchain.width != pNativeWindow->width) || (pDevice->swapchain.height != pNativeWindow->height))
+    if (pDevice->swapchain.extent != pNativeWindow->extent)
     {
         pDevice->swapchain.recreateRequired = true;
     }
 
-    out.x = pNativeWindow->width;
-    out.y = pNativeWindow->height;
-    return out;
+    return pNativeWindow->extent;
 }
 
 u32 gfxGetSwapchainImageCount(const GfxDevice *pDevice)
@@ -2024,11 +2015,9 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
     collectRetiredSwapchains(pDevice, false);
 
     // Wayland compositors do not always invalidate the old swapchain on resize.
-    if ((pNativeWindow->width != pDevice->requestedExtent.x) ||
-        (pNativeWindow->height != pDevice->requestedExtent.y))
+    if (pNativeWindow->extent != pDevice->requestedExtent)
     {
-        pDevice->requestedExtent.x = pNativeWindow->width;
-        pDevice->requestedExtent.y = pNativeWindow->height;
+        pDevice->requestedExtent = pNativeWindow->extent;
         pSwapchain->recreateRequired = true;
     }
 
@@ -2046,7 +2035,7 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
                 return frame;
             }
             if ((pSwapchain->hSwapchain == VK_NULL_HANDLE) ||
-                (pSwapchain->width == 0u) || (pSwapchain->height == 0u))
+                (pSwapchain->extent.x == 0u) || (pSwapchain->extent.y == 0u))
             {
                 return frame;
             }
@@ -2112,8 +2101,7 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
         );
 
         frame.pRenderView = &pSwapchain->views[imageIndex];
-        frame.extent.x = pSwapchain->width;
-        frame.extent.y = pSwapchain->height;
+        frame.extent = pSwapchain->extent;
         return frame;
     }
 
@@ -2271,8 +2259,7 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
 
     const u32 count = (pDesc->colorCount > MaxColorAttachments) ? MaxColorAttachments : pDesc->colorCount;
     VkRenderingAttachmentInfo colorAttachments[MaxColorAttachments];
-    u32 renderWidth = 0u;
-    u32 renderHeight = 0u;
+    glm::uvec2 renderExtent{ 0u, 0u };
 
     for (u32 i = 0u; i < count; i += 1u)
     {
@@ -2290,26 +2277,24 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
 
         if (i == 0u)
         {
-            renderWidth = pAtt->pRenderView->width;
-            renderHeight = pAtt->pRenderView->height;
+            renderExtent = pAtt->pRenderView->extent;
         }
     }
 
-    pCommands->pDevice->activeRenderExtent.x = renderWidth;
-    pCommands->pDevice->activeRenderExtent.y = renderHeight;
+    pCommands->pDevice->activeRenderExtent = renderExtent;
 
     VkRenderingInfo renderingInfo{};
     renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
     renderingInfo.renderArea.offset.x = 0;
     renderingInfo.renderArea.offset.y = 0;
-    renderingInfo.renderArea.extent.width = renderWidth;
-    renderingInfo.renderArea.extent.height = renderHeight;
+    renderingInfo.renderArea.extent.width = renderExtent.x;
+    renderingInfo.renderArea.extent.height = renderExtent.y;
     renderingInfo.layerCount = 1u;
     renderingInfo.colorAttachmentCount = count;
     renderingInfo.pColorAttachments = colorAttachments;
 
     vkCmdBeginRendering(pCommands->hCommandBuffer, &renderingInfo);
-    setDefaultGraphicsDynamicState(pCommands->hCommandBuffer, renderWidth, renderHeight);
+    setDefaultGraphicsDynamicState(pCommands->hCommandBuffer, renderExtent);
     pCommands->pActivePso = nullptr;
 }
 
@@ -2346,12 +2331,12 @@ void gfxSetViewport(GfxCommandBuffer *pCommands, const GfxViewport *pViewport)
     }
 
     VkViewport vkViewport{};
-    vkViewport.x = pViewport->x;
-    vkViewport.y = pViewport->y;
-    vkViewport.width = pViewport->width;
-    vkViewport.height = pViewport->height;
-    vkViewport.minDepth = pViewport->minDepth;
-    vkViewport.maxDepth = pViewport->maxDepth;
+    vkViewport.x = pViewport->origin.x;
+    vkViewport.y = pViewport->origin.y;
+    vkViewport.width = pViewport->extent.x;
+    vkViewport.height = pViewport->extent.y;
+    vkViewport.minDepth = pViewport->depthRange.x;
+    vkViewport.maxDepth = pViewport->depthRange.y;
     vkCmdSetViewportWithCount(pCommands->hCommandBuffer, 1u, &vkViewport);
 }
 
@@ -2363,10 +2348,10 @@ void gfxSetScissor(GfxCommandBuffer *pCommands, const GfxScissor *pScissor)
     }
 
     VkRect2D vkScissor{};
-    vkScissor.offset.x = pScissor->x;
-    vkScissor.offset.y = pScissor->y;
-    vkScissor.extent.width = pScissor->width;
-    vkScissor.extent.height = pScissor->height;
+    vkScissor.offset.x = pScissor->offset.x;
+    vkScissor.offset.y = pScissor->offset.y;
+    vkScissor.extent.width = pScissor->extent.x;
+    vkScissor.extent.height = pScissor->extent.y;
     vkCmdSetScissorWithCount(pCommands->hCommandBuffer, 1u, &vkScissor);
 }
 

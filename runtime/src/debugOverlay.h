@@ -15,8 +15,7 @@ struct DebugOverlayMetrics
     u64 cpuWorkNs;
     u64 gpuFrameNs;
     u64 frameIndex;
-    u32 width;
-    u32 height;
+    glm::uvec2 extent;
     u32 swapchainImageCount;
     const char *pPresentMode;
 };
@@ -33,8 +32,7 @@ struct DebugOverlay
     GfxGpuHeap frameHeaps[DebugOverlayFrameSlots];
     u32 activeFrameSlot = 0u;
     u32 glyphCount = 0u;
-    f32 screenWidth = 3840.0f;
-    f32 screenHeight = 2160.0f;
+    glm::vec2 screenExtent{ 3840.0f, 2160.0f };
 };
 
 [[nodiscard]] bool debugOverlayCreate(GfxDevice *pDevice,
@@ -44,8 +42,8 @@ struct DebugOverlay
                                       DebugOverlay *pOutOverlay);
 void debugOverlayDestroy(DebugOverlay *pOverlay);
 
-void debugOverlayBeginFrame(DebugOverlay *pOverlay, u32 frameSlot, u32 screenWidth, u32 screenHeight);
-void debugOverlayAddRect(DebugOverlay *pOverlay, f32 posX, f32 posY, f32 width, f32 height, u32 colorRgba);
-void debugOverlayAddText(DebugOverlay *pOverlay, f32 posX, f32 posY, f32 scale, u32 colorRgba, const char *pText);
+void debugOverlayBeginFrame(DebugOverlay *pOverlay, u32 frameSlot, glm::uvec2 screenExtent);
+void debugOverlayAddRect(DebugOverlay *pOverlay, glm::vec2 pos, glm::vec2 size, u32 colorRgba);
+void debugOverlayAddText(DebugOverlay *pOverlay, glm::vec2 pos, f32 scale, u32 colorRgba, const char *pText);
 void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *pMetrics);
 void debugOverlayDraw(DebugOverlay *pOverlay, GfxCommandBuffer *pCommands);

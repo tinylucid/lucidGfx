@@ -2,26 +2,25 @@
 
 #include "shared/baseTypes.h"
 
+#include <glm/vec2.hpp>
+
 
 struct PlatformWindowDesc
 {
     const char *pTitle;
-    u32 width;
-    u32 height;
+    glm::uvec2 extent;
 };
 
 struct PlatformNativeWindow
 {
     void *pDisplay;
     void *pWaylandSurface;
-    u32 width;
-    u32 height;
+    glm::uvec2 extent;
 };
 
 struct PlatformInputState
 {
-    f32 pointerX;
-    f32 pointerY;
+    glm::vec2 pointerPos;
     bool escapePressed;
     bool vsyncTogglePressed;
     bool pointerInside;

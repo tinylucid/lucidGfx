@@ -42,12 +42,9 @@ struct PlatformWindow
     xkb_keymap *pXkbKeymap = nullptr;
     xkb_state *pXkbState = nullptr;
 
-    u32 width = 0u;
-    u32 height = 0u;
-    u32 logicalWidth = 0u;
-    u32 logicalHeight = 0u;
-    u32 pendingLogicalWidth = 0u;
-    u32 pendingLogicalHeight = 0u;
+    glm::uvec2 extent{ 0u, 0u };
+    glm::uvec2 logicalExtent{ 0u, 0u };
+    glm::uvec2 pendingLogicalExtent{ 0u, 0u };
     u32 bufferScale = 1u;
     bool hasCompositorSize = false;
     bool hasPendingSize = false;

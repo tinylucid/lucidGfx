@@ -6,8 +6,7 @@
 #endif
 
 
-static constexpr u32 DefaultWindowWidth = 3840u;
-static constexpr u32 DefaultWindowHeight = 2160u;
+static constexpr glm::uvec2 DefaultWindowExtent{ 3840u, 2160u };
 static constexpr u32 FramesInFlight = 2u;
 static constexpr u64 NanosPerSecond = 1000000000ull;
 static constexpr u64 MailboxTargetFps = 144ull;
@@ -114,8 +113,7 @@ int main()
 {
     PlatformWindowDesc windowDesc{};
     windowDesc.pTitle = "lucidGfx";
-    windowDesc.width = DefaultWindowWidth;
-    windowDesc.height = DefaultWindowHeight;
+    windowDesc.extent = DefaultWindowExtent;
 
     PlatformWindow window{};
     if (platformCreateWindow(&windowDesc, &window) != PlatformResult::Success)
@@ -336,10 +334,7 @@ int main()
                 colorAttachment.pRenderView = frame.pRenderView;
                 colorAttachment.load = GfxLoadOp::Clear;
                 colorAttachment.store = GfxStoreOp::Store;
-                colorAttachment.clear.r = 0.06f;
-                colorAttachment.clear.g = 0.08f;
-                colorAttachment.clear.b = 0.12f;
-                colorAttachment.clear.a = 1.0f;
+                colorAttachment.clear = glm::vec4(0.06f, 0.08f, 0.12f, 1.0f);
 
                 GfxRenderingDesc renderingDesc{};
                 renderingDesc.pColors = &colorAttachment;
@@ -358,12 +353,11 @@ int main()
                     metrics.cpuWorkNs = lastCpuWorkNs;
                     metrics.gpuFrameNs = lastGpuFrameNs;
                     metrics.frameIndex = frameValue;
-                    metrics.width = frame.extent.x;
-                    metrics.height = frame.extent.y;
+                    metrics.extent = frame.extent;
                     metrics.swapchainImageCount = gfxGetSwapchainImageCount(pDevice);
                     metrics.pPresentMode = getFramePaceLabel(paceMode);
 
-                    debugOverlayBeginFrame(&debugOverlay, slotIndex, frame.extent.x, frame.extent.y);
+                    debugOverlayBeginFrame(&debugOverlay, slotIndex, frame.extent);
                     debugOverlayAddMetrics(&debugOverlay, &metrics);
                     debugOverlayDraw(&debugOverlay, pCommands);
                 }

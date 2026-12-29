@@ -3,6 +3,9 @@
 #include "runtime/src/platform.h"
 #include "shared/baseTypes.h"
 
+#include <glm/vec2.hpp>
+#include <glm/vec4.hpp>
+
 
 struct GfxDevice;
 struct GfxCommandPool;
@@ -75,43 +78,17 @@ enum class GfxPresentMode : u32
     Immediate = 2u
 };
 
-struct GfxUint2
-{
-    u32 x;
-    u32 y;
-};
-
-struct GfxUint3
-{
-    u32 x;
-    u32 y;
-    u32 z;
-};
-
-struct GfxClearColor
-{
-    f32 r;
-    f32 g;
-    f32 b;
-    f32 a;
-};
-
 struct GfxViewport
 {
-    f32 x;
-    f32 y;
-    f32 width;
-    f32 height;
-    f32 minDepth;
-    f32 maxDepth;
+    glm::vec2 origin;
+    glm::vec2 extent;
+    glm::vec2 depthRange;
 };
 
 struct GfxScissor
 {
-    i32 x;
-    i32 y;
-    u32 width;
-    u32 height;
+    glm::ivec2 offset;
+    glm::uvec2 extent;
 };
 
 struct GfxDeviceDesc
@@ -159,7 +136,7 @@ struct GfxSubmitDesc
 struct GfxSwapchainFrame
 {
     GfxRenderView *pRenderView;
-    GfxUint2 extent;
+    glm::uvec2 extent;
 };
 
 struct GfxShaderStage
@@ -191,7 +168,7 @@ struct GfxColorAttachment
     GfxRenderView *pRenderView;
     GfxLoadOp load;
     GfxStoreOp store;
-    GfxClearColor clear;
+    glm::vec4 clear;
 };
 
 struct GfxRenderingDesc
@@ -203,7 +180,7 @@ struct GfxRenderingDesc
 [[nodiscard]] GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc);
 void gfxDestroyDevice(GfxDevice *pDevice);
 [[nodiscard]] const GfxDeviceCaps *gfxGetDeviceCaps(const GfxDevice *pDevice);
-[[nodiscard]] GfxUint2 gfxGetDrawableExtent(GfxDevice *pDevice, const PlatformNativeWindow *pNativeWindow);
+[[nodiscard]] glm::uvec2 gfxGetDrawableExtent(GfxDevice *pDevice, const PlatformNativeWindow *pNativeWindow);
 [[nodiscard]] u32 gfxGetSwapchainImageCount(const GfxDevice *pDevice);
 [[nodiscard]] GfxResult gfxSetPresentMode(GfxDevice *pDevice, GfxPresentMode mode);
 void gfxWaitIdle(GfxDevice *pDevice);

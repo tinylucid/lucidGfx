@@ -207,13 +207,10 @@ static void updateSurfaceGeometry(PlatformWindow *pWindow)
         pWindow->bufferScale = 1u;
     }
 
-    const u32 newWidth = pWindow->logicalWidth * pWindow->bufferScale;
-    const u32 newHeight = pWindow->logicalHeight * pWindow->bufferScale;
-
-    if ((newWidth != pWindow->width) || (newHeight != pWindow->height))
+    const glm::uvec2 newExtent = pWindow->logicalExtent * pWindow->bufferScale;
+    if (newExtent != pWindow->extent)
     {
-        pWindow->width = newWidth;
-        pWindow->height = newHeight;
+        pWindow->extent = newExtent;
         pWindow->wasResized = true;
     }
 }
@@ -241,8 +238,7 @@ static void onSurfacePreferredBufferScale(void *pData, wl_surface *pSurface, i32
     if (!pWindow->hasCompositorSize)
     {
         // Keep the requested physical startup size by scaling logical extents down to match HiDPI.
-        pWindow->logicalWidth = (pWindow->width + newScale - 1u) / newScale;
-        pWindow->logicalHeight = (pWindow->height + newScale - 1u) / newScale;
+        pWindow->logicalExtent = (pWindow->extent + glm::uvec2(newScale - 1u)) / newScale;
     }
 
     updateSurfaceGeometry(pWindow);
@@ -264,8 +260,7 @@ static void onXdgSurfaceConfigure(void *pData, xdg_surface *pXdgSurface, u32 ser
 
     if (pWindow->hasPendingSize)
     {
-        pWindow->logicalWidth = pWindow->pendingLogicalWidth;
-        pWindow->logicalHeight = pWindow->pendingLogicalHeight;
+        pWindow->logicalExtent = pWindow->pendingLogicalExtent;
         pWindow->hasCompositorSize = true;
         pWindow->hasPendingSize = false;
         updateSurfaceGeometry(pWindow);
@@ -279,8 +274,7 @@ static void onXdgToplevelConfigure(void *pData, xdg_toplevel *pToplevel, i32 wid
     PlatformWindow *pWindow = asWindow(pData);
     if ((width > 0) && (height > 0))
     {
-        pWindow->pendingLogicalWidth = static_cast<u32>(width);
-        pWindow->pendingLogicalHeight = static_cast<u32>(height);
+        pWindow->pendingLogicalExtent = glm::uvec2(static_cast<u32>(width), static_cast<u32>(height));
         pWindow->hasPendingSize = true;
     }
 }
@@ -408,8 +402,10 @@ static void onPointerEnter(void *pData, wl_pointer *pPointer, u32 serial, wl_sur
 {
     PlatformWindow *pWindow = asWindow(pData);
     pWindow->input.pointerInside = true;
-    pWindow->input.pointerX = static_cast<f32>(wl_fixed_to_double(surfaceX));
-    pWindow->input.pointerY = static_cast<f32>(wl_fixed_to_double(surfaceY));
+    pWindow->input.pointerPos = glm::vec2(
+        static_cast<f32>(wl_fixed_to_double(surfaceX)),
+        static_cast<f32>(wl_fixed_to_double(surfaceY))
+    );
 }
 
 static void onPointerLeave(void *pData, wl_pointer *pPointer, u32 serial, wl_surface *pSurface)
@@ -421,8 +417,10 @@ static void onPointerLeave(void *pData, wl_pointer *pPointer, u32 serial, wl_sur
 static void onPointerMotion(void *pData, wl_pointer *pPointer, u32 timeMs, wl_fixed_t surfaceX, wl_fixed_t surfaceY)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    pWindow->input.pointerX = static_cast<f32>(wl_fixed_to_double(surfaceX));
-    pWindow->input.pointerY = static_cast<f32>(wl_fixed_to_double(surfaceY));
+    pWindow->input.pointerPos = glm::vec2(
+        static_cast<f32>(wl_fixed_to_double(surfaceX)),
+        static_cast<f32>(wl_fixed_to_double(surfaceY))
+    );
 }
 
 static void onPointerButton(void *pData, wl_pointer *pPointer, u32 serial, u32 timeMs, u32 button, u32 state)
@@ -537,15 +535,13 @@ static void onRegistryGlobalRemove(void *pData, wl_registry *pRegistry, u32 name
 
 PlatformResult platformCreateWindow(const PlatformWindowDesc *pDesc, PlatformWindow *pOutWindow)
 {
-    if ((pDesc == nullptr) || (pOutWindow == nullptr) || (pDesc->width == 0u) || (pDesc->height == 0u))
+    if ((pDesc == nullptr) || (pOutWindow == nullptr) || (pDesc->extent.x == 0u) || (pDesc->extent.y == 0u))
     {
         return PlatformResult::InvalidArgument;
     }
 
-    pOutWindow->width = pDesc->width;
-    pOutWindow->height = pDesc->height;
-    pOutWindow->logicalWidth = pDesc->width;
-    pOutWindow->logicalHeight = pDesc->height;
+    pOutWindow->extent = pDesc->extent;
+    pOutWindow->logicalExtent = pDesc->extent;
     pOutWindow->bufferScale = 1u;
     pOutWindow->hasCompositorSize = false;
     pOutWindow->shouldClose = false;
@@ -792,8 +788,7 @@ PlatformNativeWindow platformGetNativeWindow(const PlatformWindow *pWindow)
     PlatformNativeWindow native{};
     native.pDisplay = pWindow->pDisplay;
     native.pWaylandSurface = pWindow->pSurface;
-    native.width = pWindow->width;
-    native.height = pWindow->height;
+    native.extent = pWindow->extent;
     return native;
 }
 
