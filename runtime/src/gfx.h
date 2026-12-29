@@ -4,6 +4,7 @@
 #include "shared/baseTypes.h"
 
 #include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
 
@@ -48,8 +49,9 @@ enum class GfxFormat : u32
     Rgba8Unorm = 3u,
     D32Float = 4u,
     Rg32Uint = 5u,
-    Undefined = 6u,
-    Count = 7u
+    Rgba16Float = 6u,
+    Undefined = 7u,
+    Count = 8u
 };
 
 enum class GfxLoadOp : u32
@@ -92,6 +94,34 @@ enum class GfxDepthMode : u32
     Count = 3u
 };
 
+enum GfxTextureUsage : u32
+{
+    GfxTextureUsageColorTarget = 1u << 0u,
+    GfxTextureUsageDepthTarget = 1u << 1u,
+    GfxTextureUsageSampled = 1u << 2u,
+    GfxTextureUsageStorage = 1u << 3u,
+    GfxTextureUsageBlitSource = 1u << 4u
+};
+
+// Bitmask of the work a barrier waits for or protects.
+enum GfxStage : u32
+{
+    GfxStageIndirect = 1u << 0u,
+    GfxStageCompute = 1u << 1u,
+    GfxStageGeometry = 1u << 2u,
+    GfxStageRaster = 1u << 3u, // Color and depth attachment access.
+    GfxStageBlit = 1u << 4u,
+    GfxStageHost = 1u << 5u,
+    GfxStageAll = 1u << 6u
+};
+
+struct GfxTextureDesc
+{
+    GfxFormat format;
+    glm::uvec2 extent;
+    u32 usage; // GfxTextureUsage bitmask.
+};
+
 struct GfxViewport
 {
     glm::vec2 origin;
@@ -125,7 +155,6 @@ struct GfxDeviceCaps
     char deviceName[256];
     u32 queueCount;
     u32 maxPushDataSize;
-    u32 maxMeshTaskGroupCount;
     f32 timestampPeriodNs;
     bool supportsShaderObject;
     bool supportsMeshShader;
@@ -179,7 +208,6 @@ struct GfxGraphicsPsoDesc
     u32 colorTargetCount;
     GfxDepthMode depthMode;
     GfxCullMode cullMode;
-    u32 pushDataSizeBytes;
 };
 
 struct GfxColorAttachment
@@ -188,6 +216,7 @@ struct GfxColorAttachment
     GfxLoadOp load;
     GfxStoreOp store;
     glm::vec4 clear;
+    glm::uvec4 clearUint; // Used instead of clear by integer formats.
 };
 
 struct GfxDepthAttachment
@@ -218,8 +247,19 @@ void gfxDestroyGpuHeap(GfxGpuHeap *pHeap);
 void gfxCopyGpuHeap(GfxCommandBuffer *pCommands, const GfxGpuHeap *pDst, u64 dstOffsetBytes,
                     const GfxGpuHeap *pSrc, u64 srcOffsetBytes, u64 sizeBytes);
 
-[[nodiscard]] GfxRenderView *gfxCreateDepthTarget(GfxDevice *pDevice, glm::uvec2 extent);
-void gfxDestroyDepthTarget(GfxRenderView *pRenderView);
+// Records the initial layout transition; the contents are undefined. Textures never change layout afterwards, so all
+// other synchronization uses gfxBarrier.
+[[nodiscard]] GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands,
+                                              const GfxTextureDesc *pDesc);
+void gfxDestroyTexture(GfxRenderView *pTexture);
+// Indices into the global descriptor heap, see shaders/descriptorHeap.slang.
+[[nodiscard]] u32 gfxGetSampledIndex(const GfxRenderView *pTexture);
+[[nodiscard]] u32 gfxGetStorageIndex(const GfxRenderView *pTexture);
+
+// Makes writes of srcStages visible to dstStages. Both are GfxStage bitmasks.
+void gfxBarrier(GfxCommandBuffer *pCommands, u32 srcStages, u32 dstStages);
+// Copies the whole texture with format conversion. Both must have the same extent.
+void gfxBlit(GfxCommandBuffer *pCommands, const GfxRenderView *pSrc, const GfxRenderView *pDst);
 
 void gfxBeginGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
 void gfxEndGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
@@ -247,10 +287,13 @@ void gfxSetViewport(GfxCommandBuffer *pCommands, const GfxViewport *pViewport);
 void gfxSetScissor(GfxCommandBuffer *pCommands, const GfxScissor *pScissor);
 
 [[nodiscard]] GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc);
+[[nodiscard]] GfxPso *gfxCreateComputePso(GfxDevice *pDevice, const GfxShaderStage *pStage);
 void gfxDestroyPso(GfxPso *pPso);
 void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso);
 // rootAddress is the BDA of the pass params (0 for none).
 void gfxDraw(GfxCommandBuffer *pCommands, u64 rootAddress, u32 vertexCount,
              u32 instanceCount, u32 firstVertex, u32 firstInstance);
-// groupCount must not exceed GfxDeviceCaps::maxMeshTaskGroupCount.
-void gfxDrawMeshTasks(GfxCommandBuffer *pCommands, u64 rootAddress, u32 groupCount);
+// The group counts are read from three u32 at argsOffsetBytes.
+void gfxDrawMeshTasksIndirect(GfxCommandBuffer *pCommands, u64 rootAddress, const GfxGpuHeap *pArgsHeap,
+                              u64 argsOffsetBytes);
+void gfxDispatch(GfxCommandBuffer *pCommands, u64 rootAddress, glm::uvec3 groupCount);

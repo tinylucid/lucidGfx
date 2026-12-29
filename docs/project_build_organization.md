@@ -82,7 +82,7 @@ build/all-release/bin/meshcook --input assets/objs/NYMPH.OBJ --output cooked/nym
 build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...]
 ```
 
-Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both.
+Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal.
 
 Debug builds of `lucid_runtime` pick up recooked shaders while running. After changing `shared/gpuAbi.h`, rebuild and restart the runtime as well: its C++ structs would no longer match the reloaded shaders.
 

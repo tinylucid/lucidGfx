@@ -14,7 +14,10 @@ static constexpr u32 MaxGpuHeaps = 64u;
 static constexpr u32 MaxTimelineSemaphores = 16u;
 static constexpr u32 MaxCommandPools = 16u;
 static constexpr u32 MaxPsos = 64u;
-static constexpr u32 MaxDepthTargets = 4u;
+static constexpr u32 MaxTextures = 64u;
+static constexpr u32 DescriptorsPerTexture = 2u; // Sampled, then storage.
+static constexpr u32 MaxDescriptors = MaxTextures * DescriptorsPerTexture;
+static constexpr u32 DescriptorHeapBindingCount = 2u; // Must cover shaders/descriptorHeap.slang.
 static constexpr u32 MaxDeviceExtensions = 512u;
 static constexpr u32 MaxInstanceExtensions = 128u;
 static constexpr u32 MaxInstanceLayers = 64u;
@@ -43,6 +46,7 @@ static constexpr VkFormat FormatLut[static_cast<u32>(GfxFormat::Count)] =
     VK_FORMAT_R8G8B8A8_UNORM,
     VK_FORMAT_D32_SFLOAT,
     VK_FORMAT_R32G32_UINT,
+    VK_FORMAT_R16G16B16A16_SFLOAT,
     VK_FORMAT_UNDEFINED
 };
 
@@ -74,6 +78,40 @@ static constexpr VkPresentModeKHR PresentModePreferenceLut[static_cast<u32>(GfxP
     { VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR },
     { VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR },
     { VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR }
+};
+
+// Indexed by the bit position in GfxTextureUsage.
+static constexpr VkImageUsageFlags TextureUsageLut[] =
+{
+    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_SAMPLED_BIT,
+    VK_IMAGE_USAGE_STORAGE_BIT,
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+};
+
+struct GfxStageInfo
+{
+    VkPipelineStageFlags2 stages;
+    VkAccessFlags2 reads;
+    VkAccessFlags2 writes;
+};
+
+// Indexed by the bit position in GfxStage.
+static constexpr GfxStageInfo StageInfoLut[] =
+{
+    { VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT, 0u },
+    { VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+      VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT },
+    { VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
+      VK_ACCESS_2_SHADER_STORAGE_READ_BIT, 0u },
+    { VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+          VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT },
+    { VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT },
+    { VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT, VK_ACCESS_2_HOST_WRITE_BIT },
+    { VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT }
 };
 
 struct GfxRenderView
@@ -129,9 +167,7 @@ struct GfxPso
     VkShaderEXT hVertexShader = VK_NULL_HANDLE;
     VkShaderEXT hMeshShader = VK_NULL_HANDLE;
     VkShaderEXT hFragmentShader = VK_NULL_HANDLE;
-    VkPipelineLayout hPipelineLayout = VK_NULL_HANDLE;
-    VkShaderStageFlags pushStageFlags = 0u;
-    u32 pushDataSizeBytes = 0u;
+    VkShaderEXT hComputeShader = VK_NULL_HANDLE;
     GfxDepthMode depthMode = GfxDepthMode::Disabled;
     GfxCullMode cullMode = GfxCullMode::None;
     u32 colorTargetCount = 0u;
@@ -216,7 +252,11 @@ struct GfxDevice
     GfxTimelineSemaphore timelinePool[MaxTimelineSemaphores];
     GfxCommandPool commandPoolStorage[MaxCommandPools];
     GfxPso psoPool[MaxPsos];
-    GfxRenderView depthTargetPool[MaxDepthTargets];
+    GfxRenderView texturePool[MaxTextures];
+
+    GfxGpuHeap descriptorHeap;
+    u64 descriptorStrideBytes;
+    u64 descriptorHeapReservedBytes;
 };
 
 static void zeroBytes(void *pDst, usize byteCount)
@@ -891,6 +931,32 @@ static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 exte
     vkCmdSetColorWriteMaskEXT(hCmd, 0u, colorCount, writeMasks);
 }
 
+static u32 findMemoryTypeIndex(VkPhysicalDevice hPhys, u32 typeFilter, VkMemoryPropertyFlags requiredFlags);
+static GfxGpuHeap createGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType memoryType,
+                                VkBufferUsageFlags usage);
+
+// One fixed-stride slot per descriptor, so shaders index the heap like an array.
+static bool createDescriptorHeap(GfxDevice *pDevice)
+{
+    VkPhysicalDeviceDescriptorHeapPropertiesEXT heapProps{};
+    heapProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT;
+    VkPhysicalDeviceProperties2 props{};
+    props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    props.pNext = &heapProps;
+    vkGetPhysicalDeviceProperties2(pDevice->hPhysicalDevice, &props);
+
+    pDevice->caps.maxPushDataSize = static_cast<u32>(heapProps.maxPushDataSize);
+    pDevice->descriptorStrideBytes = alignUp64(heapProps.imageDescriptorSize, heapProps.imageDescriptorAlignment);
+    pDevice->descriptorHeapReservedBytes = heapProps.minResourceHeapReservedRange;
+
+    const u64 sizeBytes = (pDevice->descriptorStrideBytes * MaxDescriptors) + pDevice->descriptorHeapReservedBytes;
+    pDevice->descriptorHeap = createGpuHeap(pDevice, sizeBytes, GfxMemoryType::CpuVisible,
+                                            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                            VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT);
+    return (pDevice->descriptorHeap.pCpu != nullptr) &&
+           ((pDevice->descriptorHeap.gpuAddress % heapProps.resourceHeapAlignment) == 0u);
+}
+
 GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
 {
     GfxDeviceInit init{};
@@ -1085,7 +1151,8 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
         const bool hasSwapchain = hasExtension(devExts, devExtCount, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         const bool hasShaderObject = hasExtension(devExts, devExtCount, VK_EXT_SHADER_OBJECT_EXTENSION_NAME);
         const bool hasMeshShader = hasExtension(devExts, devExtCount, VK_EXT_MESH_SHADER_EXTENSION_NAME);
-        if (!hasSwapchain || !hasShaderObject || !hasMeshShader)
+        const bool hasDescriptorHeap = hasExtension(devExts, devExtCount, VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME);
+        if (!hasSwapchain || !hasShaderObject || !hasMeshShader || !hasDescriptorHeap)
         {
             continue;
         }
@@ -1134,7 +1201,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
 
     if (selectedPhys == VK_NULL_HANDLE)
     {
-        platformLogError("No Vulkan 1.4 GPU with VK_KHR_swapchain, VK_EXT_shader_object and VK_EXT_mesh_shader found.");
+        platformLogError("No Vulkan 1.4 GPU with shader object, mesh shader and descriptor heap support found.");
         gfxDestroyDevice(pDevice);
         init.result = GfxResult::Unsupported;
         return init;
@@ -1162,13 +1229,15 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
         enableSwapchainMaint1 = (maint1Query.swapchainMaintenance1 == VK_TRUE);
     }
 
-    const char *deviceExts[4];
+    const char *deviceExts[5];
     u32 deviceExtCount = 0u;
     deviceExts[deviceExtCount] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     deviceExtCount += 1u;
     deviceExts[deviceExtCount] = VK_EXT_SHADER_OBJECT_EXTENSION_NAME;
     deviceExtCount += 1u;
     deviceExts[deviceExtCount] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
+    deviceExtCount += 1u;
+    deviceExts[deviceExtCount] = VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME;
     deviceExtCount += 1u;
     if (enableSwapchainMaint1)
     {
@@ -1190,9 +1259,19 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     meshShaderFeatures.pNext = &shaderObjectFeatures;
     meshShaderFeatures.meshShader = VK_TRUE;
 
+    VkPhysicalDeviceDescriptorHeapFeaturesEXT descriptorHeapFeatures{};
+    descriptorHeapFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT;
+    descriptorHeapFeatures.pNext = &meshShaderFeatures;
+    descriptorHeapFeatures.descriptorHeap = VK_TRUE;
+
+    VkPhysicalDeviceVulkan14Features features14{};
+    features14.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
+    features14.pNext = &descriptorHeapFeatures;
+    features14.maintenance5 = VK_TRUE;
+
     VkPhysicalDeviceVulkan13Features features13{};
     features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-    features13.pNext = &meshShaderFeatures;
+    features13.pNext = &features14;
     features13.dynamicRendering = VK_TRUE;
     features13.synchronization2 = VK_TRUE;
     features13.shaderDemoteToHelperInvocation = VK_TRUE;
@@ -1203,11 +1282,18 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     features12.timelineSemaphore = VK_TRUE;
     features12.bufferDeviceAddress = VK_TRUE;
     features12.scalarBlockLayout = VK_TRUE;
+    features12.runtimeDescriptorArray = VK_TRUE;
 
     VkPhysicalDeviceFeatures2 features2{};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     features2.pNext = &features12;
     features2.features.shaderInt64 = VK_TRUE;
+    features2.features.geometryShader = VK_TRUE; // Required to read SV_PrimitiveID in fragment shaders.
+    features2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+    features2.features.shaderStorageImageArrayDynamicIndexing = VK_TRUE;
+    features2.features.shaderStorageImageExtendedFormats = VK_TRUE;
+    features2.features.shaderStorageImageReadWithoutFormat = VK_TRUE;
+    features2.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
 
     VkDeviceCreateInfo deviceInfo{};
     deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -1232,24 +1318,19 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
 
     stringCopyBounded(pDevice->caps.deviceName, ARRAY_COUNT(pDevice->caps.deviceName), selectedProps.deviceName);
     pDevice->caps.queueCount = 1u;
-    pDevice->caps.maxPushDataSize = selectedProps.limits.maxPushConstantsSize;
     pDevice->caps.timestampPeriodNs = selectedProps.limits.timestampPeriod;
     pDevice->caps.supportsShaderObject = true;
     pDevice->caps.supportsMeshShader = true;
-    // Advertise descriptor heap only once enabled on the logical device.
-    pDevice->caps.supportsDescriptorHeap = false;
-    pDevice->caps.supportsIndirectMeshDraw = false;
+    pDevice->caps.supportsDescriptorHeap = true;
+    pDevice->caps.supportsIndirectMeshDraw = true;
 
-    VkPhysicalDeviceMeshShaderPropertiesEXT meshShaderProps{};
-    meshShaderProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT;
-    VkPhysicalDeviceProperties2 props2{};
-    props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-    props2.pNext = &meshShaderProps;
-    vkGetPhysicalDeviceProperties2(selectedPhys, &props2);
-    pDevice->caps.maxMeshTaskGroupCount =
-        (meshShaderProps.maxMeshWorkGroupCount[0] < meshShaderProps.maxMeshWorkGroupTotalCount)
-        ? meshShaderProps.maxMeshWorkGroupCount[0]
-        : meshShaderProps.maxMeshWorkGroupTotalCount;
+    if (!createDescriptorHeap(pDevice))
+    {
+        platformLogError("Failed to create the descriptor heap.");
+        gfxDestroyDevice(pDevice);
+        init.result = GfxResult::OutOfMemory;
+        return init;
+    }
 
     if (selectedTimestampBits > 0u)
     {
@@ -1332,6 +1413,7 @@ void gfxDestroyDevice(GfxDevice *pDevice)
     {
         vkDeviceWaitIdle(pDevice->hDevice);
         destroySwapchainObjects(pDevice);
+        gfxDestroyGpuHeap(&pDevice->descriptorHeap);
 
         for (u32 i = 0u; i < MaxPresentContexts; i += 1u)
         {
@@ -1419,6 +1501,17 @@ static u32 findMemoryTypeIndex(VkPhysicalDevice hPhys, u32 typeFilter, VkMemoryP
 
 GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType memoryType)
 {
+    return createGpuHeap(pDevice, sizeBytes, memoryType,
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                         VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                         VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+}
+
+static GfxGpuHeap createGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType memoryType,
+                                VkBufferUsageFlags usage)
+{
     GfxGpuHeap heap{};
     if ((pDevice == nullptr) || (pDevice->hDevice == VK_NULL_HANDLE) || (sizeBytes == 0u))
     {
@@ -1430,10 +1523,7 @@ GfxGpuHeap gfxCreateGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType mem
     VkBufferCreateInfo bufInfo{};
     bufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufInfo.size = alignedSize;
-    bufInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                    VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bufInfo.usage = usage;
     bufInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
     VkBuffer hBuffer = VK_NULL_HANDLE;
@@ -1615,54 +1705,87 @@ void gfxCopyGpuHeap(GfxCommandBuffer *pCommands, const GfxGpuHeap *pDst, u64 dst
     vkCmdPipelineBarrier2(pCommands->hCommandBuffer, &depInfo);
 }
 
-GfxRenderView *gfxCreateDepthTarget(GfxDevice *pDevice, glm::uvec2 extent)
+static VkImageUsageFlags toVkImageUsage(u32 usage)
 {
-    if ((pDevice == nullptr) || (extent.x == 0u) || (extent.y == 0u))
+    VkImageUsageFlags flags = 0u;
+    for (u32 i = 0u; i < ARRAY_COUNT(TextureUsageLut); i += 1u)
+    {
+        if ((usage & (1u << i)) != 0u)
+        {
+            flags |= TextureUsageLut[i];
+        }
+    }
+    return flags;
+}
+
+static bool writeImageDescriptor(GfxDevice *pDevice, u32 descriptorIndex, VkDescriptorType type,
+                                 const VkImageViewCreateInfo *pViewInfo)
+{
+    VkImageDescriptorInfoEXT imageInfo{};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_DESCRIPTOR_INFO_EXT;
+    imageInfo.pView = pViewInfo;
+    imageInfo.layout = VK_IMAGE_LAYOUT_GENERAL;
+
+    VkResourceDescriptorInfoEXT resourceInfo{};
+    resourceInfo.sType = VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT;
+    resourceInfo.type = type;
+    resourceInfo.data.pImage = &imageInfo;
+
+    VkHostAddressRangeEXT range{};
+    range.address = pDevice->descriptorHeap.pCpu + (descriptorIndex * pDevice->descriptorStrideBytes);
+    range.size = static_cast<usize>(pDevice->descriptorStrideBytes);
+    return vkWriteResourceDescriptorsEXT(pDevice->hDevice, 1u, &resourceInfo, &range) == VK_SUCCESS;
+}
+
+GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands, const GfxTextureDesc *pDesc)
+{
+    if ((pDevice == nullptr) || (pCommands == nullptr) || (pDesc == nullptr) ||
+        (pDesc->extent.x == 0u) || (pDesc->extent.y == 0u))
     {
         return nullptr;
     }
 
-    GfxRenderView *pView = nullptr;
-    for (u32 i = 0u; i < MaxDepthTargets; i += 1u)
+    GfxRenderView *pTexture = nullptr;
+    for (u32 i = 0u; i < MaxTextures; i += 1u)
     {
-        if (!pDevice->depthTargetPool[i].inUse)
+        if (!pDevice->texturePool[i].inUse)
         {
-            pView = &pDevice->depthTargetPool[i];
+            pTexture = &pDevice->texturePool[i];
             break;
         }
     }
-    if (pView == nullptr)
+    if (pTexture == nullptr)
     {
         return nullptr;
     }
 
-    zeroBytes(pView, sizeof(GfxRenderView));
-    pView->pDevice = pDevice;
-    pView->format = GfxFormat::D32Float;
-    pView->extent = extent;
-    pView->inUse = true;
+    zeroBytes(pTexture, sizeof(GfxRenderView));
+    pTexture->pDevice = pDevice;
+    pTexture->format = pDesc->format;
+    pTexture->extent = pDesc->extent;
+    pTexture->inUse = true;
 
     VkImageCreateInfo imageInfo{};
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = toVkFormat(pView->format);
-    imageInfo.extent.width = extent.x;
-    imageInfo.extent.height = extent.y;
+    imageInfo.format = toVkFormat(pDesc->format);
+    imageInfo.extent.width = pDesc->extent.x;
+    imageInfo.extent.height = pDesc->extent.y;
     imageInfo.extent.depth = 1u;
     imageInfo.mipLevels = 1u;
     imageInfo.arrayLayers = 1u;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    imageInfo.usage = toVkImageUsage(pDesc->usage);
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateImage(pDevice->hDevice, &imageInfo, nullptr, &pView->hImage) != VK_SUCCESS)
+    if (vkCreateImage(pDevice->hDevice, &imageInfo, nullptr, &pTexture->hImage) != VK_SUCCESS)
     {
-        gfxDestroyDepthTarget(pView);
+        gfxDestroyTexture(pTexture);
         return nullptr;
     }
 
     VkMemoryRequirements memReqs{};
-    vkGetImageMemoryRequirements(pDevice->hDevice, pView->hImage, &memReqs);
+    vkGetImageMemoryRequirements(pDevice->hDevice, pTexture->hImage, &memReqs);
 
     VkMemoryAllocateInfo allocInfo{};
     allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -1670,52 +1793,146 @@ GfxRenderView *gfxCreateDepthTarget(GfxDevice *pDevice, glm::uvec2 extent)
     allocInfo.memoryTypeIndex = findMemoryTypeIndex(pDevice->hPhysicalDevice, memReqs.memoryTypeBits,
                                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if ((allocInfo.memoryTypeIndex == InvalidMemoryTypeIndex) ||
-        (vkAllocateMemory(pDevice->hDevice, &allocInfo, nullptr, &pView->hMemory) != VK_SUCCESS) ||
-        (vkBindImageMemory(pDevice->hDevice, pView->hImage, pView->hMemory, 0u) != VK_SUCCESS))
+        (vkAllocateMemory(pDevice->hDevice, &allocInfo, nullptr, &pTexture->hMemory) != VK_SUCCESS) ||
+        (vkBindImageMemory(pDevice->hDevice, pTexture->hImage, pTexture->hMemory, 0u) != VK_SUCCESS))
     {
-        gfxDestroyDepthTarget(pView);
+        gfxDestroyTexture(pTexture);
         return nullptr;
     }
 
     VkImageViewCreateInfo viewInfo{};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    viewInfo.image = pView->hImage;
+    viewInfo.image = pTexture->hImage;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
     viewInfo.format = imageInfo.format;
-    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    viewInfo.subresourceRange.aspectMask = (pDesc->format == GfxFormat::D32Float)
+        ? VK_IMAGE_ASPECT_DEPTH_BIT
+        : VK_IMAGE_ASPECT_COLOR_BIT;
     viewInfo.subresourceRange.levelCount = 1u;
     viewInfo.subresourceRange.layerCount = 1u;
-    if (vkCreateImageView(pDevice->hDevice, &viewInfo, nullptr, &pView->hImageView) != VK_SUCCESS)
+
+    bool ok = vkCreateImageView(pDevice->hDevice, &viewInfo, nullptr, &pTexture->hImageView) == VK_SUCCESS;
+    if ((pDesc->usage & GfxTextureUsageSampled) != 0u)
     {
-        gfxDestroyDepthTarget(pView);
+        ok = ok && writeImageDescriptor(pDevice, gfxGetSampledIndex(pTexture), VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                                        &viewInfo);
+    }
+    if ((pDesc->usage & GfxTextureUsageStorage) != 0u)
+    {
+        ok = ok && writeImageDescriptor(pDevice, gfxGetStorageIndex(pTexture), VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                        &viewInfo);
+    }
+    if (!ok)
+    {
+        gfxDestroyTexture(pTexture);
         return nullptr;
     }
 
-    return pView;
+    transitionImageLayout(
+        pCommands->hCommandBuffer,
+        pTexture->hImage,
+        viewInfo.subresourceRange.aspectMask,
+        VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_GENERAL,
+        VK_PIPELINE_STAGE_2_NONE,
+        0u,
+        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT
+    );
+    return pTexture;
 }
 
-void gfxDestroyDepthTarget(GfxRenderView *pRenderView)
+void gfxDestroyTexture(GfxRenderView *pTexture)
 {
-    if ((pRenderView == nullptr) || (pRenderView->pDevice == nullptr))
+    if ((pTexture == nullptr) || (pTexture->pDevice == nullptr))
     {
         return;
     }
 
-    const VkDevice hDevice = pRenderView->pDevice->hDevice;
-    if (pRenderView->hImageView != VK_NULL_HANDLE)
+    const VkDevice hDevice = pTexture->pDevice->hDevice;
+    if (pTexture->hImageView != VK_NULL_HANDLE)
     {
-        vkDestroyImageView(hDevice, pRenderView->hImageView, nullptr);
+        vkDestroyImageView(hDevice, pTexture->hImageView, nullptr);
     }
-    if (pRenderView->hImage != VK_NULL_HANDLE)
+    if (pTexture->hImage != VK_NULL_HANDLE)
     {
-        vkDestroyImage(hDevice, pRenderView->hImage, nullptr);
+        vkDestroyImage(hDevice, pTexture->hImage, nullptr);
     }
-    if (pRenderView->hMemory != VK_NULL_HANDLE)
+    if (pTexture->hMemory != VK_NULL_HANDLE)
     {
-        vkFreeMemory(hDevice, pRenderView->hMemory, nullptr);
+        vkFreeMemory(hDevice, pTexture->hMemory, nullptr);
     }
 
-    zeroBytes(pRenderView, sizeof(GfxRenderView));
+    zeroBytes(pTexture, sizeof(GfxRenderView));
+}
+
+u32 gfxGetSampledIndex(const GfxRenderView *pTexture)
+{
+    const isize poolIndex = pTexture - pTexture->pDevice->texturePool;
+    return static_cast<u32>(poolIndex) * DescriptorsPerTexture;
+}
+
+u32 gfxGetStorageIndex(const GfxRenderView *pTexture)
+{
+    return gfxGetSampledIndex(pTexture) + 1u;
+}
+
+void gfxBarrier(GfxCommandBuffer *pCommands, u32 srcStages, u32 dstStages)
+{
+    if (pCommands == nullptr)
+    {
+        return;
+    }
+
+    VkMemoryBarrier2 barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    for (u32 i = 0u; i < ARRAY_COUNT(StageInfoLut); i += 1u)
+    {
+        if ((srcStages & (1u << i)) != 0u)
+        {
+            barrier.srcStageMask |= StageInfoLut[i].stages;
+            barrier.srcAccessMask |= StageInfoLut[i].writes;
+        }
+        if ((dstStages & (1u << i)) != 0u)
+        {
+            barrier.dstStageMask |= StageInfoLut[i].stages;
+            barrier.dstAccessMask |= StageInfoLut[i].reads | StageInfoLut[i].writes;
+        }
+    }
+
+    VkDependencyInfo depInfo{};
+    depInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    depInfo.memoryBarrierCount = 1u;
+    depInfo.pMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(pCommands->hCommandBuffer, &depInfo);
+}
+
+void gfxBlit(GfxCommandBuffer *pCommands, const GfxRenderView *pSrc, const GfxRenderView *pDst)
+{
+    if ((pCommands == nullptr) || (pSrc == nullptr) || (pDst == nullptr) || (pSrc->extent != pDst->extent))
+    {
+        return;
+    }
+
+    const VkOffset3D extent{ static_cast<i32>(pSrc->extent.x), static_cast<i32>(pSrc->extent.y), 1 };
+    VkImageBlit2 region{};
+    region.sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2;
+    region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.srcSubresource.layerCount = 1u;
+    region.srcOffsets[1] = extent;
+    region.dstSubresource = region.srcSubresource;
+    region.dstOffsets[1] = extent;
+
+    VkBlitImageInfo2 blitInfo{};
+    blitInfo.sType = VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2;
+    blitInfo.srcImage = pSrc->hImage;
+    blitInfo.srcImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    blitInfo.dstImage = pDst->hImage;
+    blitInfo.dstImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    blitInfo.regionCount = 1u;
+    blitInfo.pRegions = &region;
+    blitInfo.filter = VK_FILTER_NEAREST;
+    vkCmdBlitImage2(pCommands->hCommandBuffer, &blitInfo);
 }
 
 void gfxBeginGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex)
@@ -1989,9 +2206,19 @@ GfxCommandBuffer *gfxBeginCommands(GfxCommandPool *pPool)
         return nullptr;
     }
 
+    const GfxDevice *pDevice = pCmd->pDevice;
+    VkBindHeapInfoEXT heapInfo{};
+    heapInfo.sType = VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT;
+    heapInfo.heapRange.address = pDevice->descriptorHeap.gpuAddress;
+    heapInfo.heapRange.size = (pDevice->descriptorStrideBytes * MaxDescriptors) + pDevice->descriptorHeapReservedBytes;
+    heapInfo.reservedRangeOffset = pDevice->descriptorStrideBytes * MaxDescriptors;
+    heapInfo.reservedRangeSize = pDevice->descriptorHeapReservedBytes;
+    vkCmdBindResourceHeapEXT(pCmd->hCommandBuffer, &heapInfo);
+
     pCmd->swapchainImageIndex = MaxSwapchainImages;
     pCmd->hasAcquiredSwapchain = false;
     pCmd->isRecording = true;
+    pCmd->pActivePso = nullptr;
     return pCmd;
 }
 
@@ -2009,10 +2236,10 @@ void gfxEndCommands(GfxCommandBuffer *pCommands)
             pCommands->hCommandBuffer,
             pCommands->pDevice->swapchain.hImages[pCommands->swapchainImageIndex],
             VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_GENERAL,
             VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
             0u
         );
@@ -2123,11 +2350,12 @@ GfxSwapchainFrame gfxAcquire(GfxCommandBuffer *pCommands, const PlatformNativeWi
             pSwapchain->hImages[imageIndex],
             VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_GENERAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
             0u,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+            VK_ACCESS_2_TRANSFER_WRITE_BIT
         );
 
         frame.pRenderView = &pSwapchain->views[imageIndex];
@@ -2347,27 +2575,6 @@ GfxResult gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc, bo
     return mapVkResult(presentResult);
 }
 
-// Orders this pass after earlier depth writes, including those of the previous frame, which shares the image.
-static void beginDepthAccess(VkCommandBuffer hCmd, const GfxDepthAttachment *pDepth)
-{
-    const VkPipelineStageFlags2 depthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-                                              VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-    const VkImageLayout oldLayout = (pDepth->load == GfxLoadOp::Load)
-        ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
-        : VK_IMAGE_LAYOUT_UNDEFINED;
-    transitionImageLayout(
-        hCmd,
-        pDepth->pRenderView->hImage,
-        VK_IMAGE_ASPECT_DEPTH_BIT,
-        oldLayout,
-        VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-        depthStages,
-        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-        depthStages,
-        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-    );
-}
-
 void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDesc)
 {
     if ((pCommands == nullptr) || (pDesc == nullptr) || (pDesc->colorCount == 0u) || (pDesc->pColors == nullptr))
@@ -2385,13 +2592,21 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
         colorAttachments[i] = VkRenderingAttachmentInfo{};
         colorAttachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         colorAttachments[i].imageView = pAtt->pRenderView->hImageView;
-        colorAttachments[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colorAttachments[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         colorAttachments[i].loadOp = LoadOpLut[static_cast<u32>(pAtt->load)];
         colorAttachments[i].storeOp = StoreOpLut[static_cast<u32>(pAtt->store)];
-        colorAttachments[i].clearValue.color.float32[0] = pAtt->clear.r;
-        colorAttachments[i].clearValue.color.float32[1] = pAtt->clear.g;
-        colorAttachments[i].clearValue.color.float32[2] = pAtt->clear.b;
-        colorAttachments[i].clearValue.color.float32[3] = pAtt->clear.a;
+        const bool isInteger = pAtt->pRenderView->format == GfxFormat::Rg32Uint;
+        for (glm::length_t channel = 0; channel < 4; channel += 1)
+        {
+            if (isInteger)
+            {
+                colorAttachments[i].clearValue.color.uint32[channel] = pAtt->clearUint[channel];
+            }
+            else
+            {
+                colorAttachments[i].clearValue.color.float32[channel] = pAtt->clear[channel];
+            }
+        }
 
         if (i == 0u)
         {
@@ -2412,10 +2627,9 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
     VkRenderingAttachmentInfo depthAttachment{};
     if ((pDesc->pDepth != nullptr) && (pDesc->pDepth->pRenderView != nullptr))
     {
-        beginDepthAccess(pCommands->hCommandBuffer, pDesc->pDepth);
         depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         depthAttachment.imageView = pDesc->pDepth->pRenderView->hImageView;
-        depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depthAttachment.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         depthAttachment.loadOp = LoadOpLut[static_cast<u32>(pDesc->pDepth->load)];
         depthAttachment.storeOp = StoreOpLut[static_cast<u32>(pDesc->pDepth->store)];
         depthAttachment.clearValue.depthStencil.depth = pDesc->pDepth->clear;
@@ -2469,6 +2683,94 @@ void gfxSetScissor(GfxCommandBuffer *pCommands, const GfxScissor *pScissor)
     vkCmdSetScissorWithCount(pCommands->hCommandBuffer, 1u, &vkScissor);
 }
 
+// Every shader sees set 0 as the global descriptor heap, whatever the binding's resource type is.
+static VkResult createShaders(GfxDevice *pDevice, VkShaderCreateInfoEXT *pInfos, u32 shaderCount,
+                              VkShaderEXT *pOutShaders)
+{
+    VkDescriptorSetAndBindingMappingEXT mappings[DescriptorHeapBindingCount];
+    for (u32 i = 0u; i < DescriptorHeapBindingCount; i += 1u)
+    {
+        mappings[i] = VkDescriptorSetAndBindingMappingEXT{};
+        mappings[i].sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT;
+        mappings[i].firstBinding = i;
+        mappings[i].bindingCount = 1u;
+        mappings[i].resourceMask = VK_SPIRV_RESOURCE_TYPE_ALL_EXT;
+        mappings[i].source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
+        mappings[i].sourceData.constantOffset.heapArrayStride = static_cast<u32>(pDevice->descriptorStrideBytes);
+    }
+
+    VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo{};
+    mappingInfo.sType = VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT;
+    mappingInfo.mappingCount = DescriptorHeapBindingCount;
+    mappingInfo.pMappings = mappings;
+
+    for (u32 i = 0u; i < shaderCount; i += 1u)
+    {
+        pInfos[i].pNext = &mappingInfo;
+        pInfos[i].flags |= VK_SHADER_CREATE_DESCRIPTOR_HEAP_BIT_EXT;
+    }
+    return vkCreateShadersEXT(pDevice->hDevice, shaderCount, pInfos, nullptr, pOutShaders);
+}
+
+static VkShaderCreateInfoEXT makeShaderInfo(const GfxShaderStage &stage, const AssetShaderHeader &header)
+{
+    VkShaderCreateInfoEXT info{};
+    info.sType = VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT;
+    info.stage = StageFlagLut[header.stage];
+    info.codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT;
+    info.codeSize = static_cast<usize>(header.spvSizeBytes);
+    info.pCode = stage.pBlobBytes + header.spvOffsetBytes;
+    info.pName = header.entryPoint;
+    return info;
+}
+
+static GfxPso *allocatePso(GfxDevice *pDevice)
+{
+    for (u32 i = 0u; i < MaxPsos; i += 1u)
+    {
+        GfxPso *pPso = &pDevice->psoPool[i];
+        if (!pPso->inUse)
+        {
+            zeroBytes(pPso, sizeof(GfxPso));
+            pPso->pDevice = pDevice;
+            pPso->inUse = true;
+            return pPso;
+        }
+    }
+    platformLogError("PSO pool is full.");
+    return nullptr;
+}
+
+GfxPso *gfxCreateComputePso(GfxDevice *pDevice, const GfxShaderStage *pStage)
+{
+    if ((pDevice == nullptr) || (pStage == nullptr))
+    {
+        return nullptr;
+    }
+
+    const AssetShaderHeader *pHeader = nullptr;
+    if (!validateShaderBlob(pStage->pBlobBytes, pStage->blobSizeBytes, AssetShaderStage::Compute, &pHeader))
+    {
+        platformLogError("Invalid compute shader .shdr blob.");
+        return nullptr;
+    }
+
+    GfxPso *pPso = allocatePso(pDevice);
+    if (pPso == nullptr)
+    {
+        return nullptr;
+    }
+
+    VkShaderCreateInfoEXT createInfo = makeShaderInfo(*pStage, *pHeader);
+    if (createShaders(pDevice, &createInfo, 1u, &pPso->hComputeShader) != VK_SUCCESS)
+    {
+        platformLogError("vkCreateShadersEXT failed for compute PSO.");
+        gfxDestroyPso(pPso);
+        return nullptr;
+    }
+    return pPso;
+}
+
 GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc)
 {
     if ((pDevice == nullptr) || (pDesc == nullptr))
@@ -2496,129 +2798,52 @@ GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc
     }
 
     const bool hasFragment = (pDesc->fragment.pBlobBytes != nullptr) && (pDesc->fragment.blobSizeBytes > 0u);
-    if (hasFragment)
+    if (hasFragment && !validateShaderBlob(pDesc->fragment.pBlobBytes, pDesc->fragment.blobSizeBytes,
+                                           AssetShaderStage::Fragment, &pFragHeader))
     {
-        if (!validateShaderBlob(pDesc->fragment.pBlobBytes, pDesc->fragment.blobSizeBytes,
-                                AssetShaderStage::Fragment, &pFragHeader))
-        {
-            platformLogError("Invalid fragment shader .shdr blob.");
-            return nullptr;
-        }
-    }
-
-    VkPushConstantRange pushRange{};
-    VkPipelineLayout hPipelineLayout = VK_NULL_HANDLE;
-    if (pDesc->pushDataSizeBytes > 0u)
-    {
-        pushRange.stageFlags = static_cast<VkShaderStageFlags>(StageFlagLut[static_cast<u32>(geometryStage)]) |
-                               VK_SHADER_STAGE_FRAGMENT_BIT;
-        pushRange.offset = 0u;
-        pushRange.size = pDesc->pushDataSizeBytes;
-
-        VkPipelineLayoutCreateInfo layoutInfo{};
-        layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        layoutInfo.pushConstantRangeCount = 1u;
-        layoutInfo.pPushConstantRanges = &pushRange;
-
-        if (vkCreatePipelineLayout(pDevice->hDevice, &layoutInfo, nullptr, &hPipelineLayout) != VK_SUCCESS)
-        {
-            platformLogError("vkCreatePipelineLayout failed for graphics PSO.");
-            return nullptr;
-        }
+        platformLogError("Invalid fragment shader .shdr blob.");
+        return nullptr;
     }
 
     VkShaderCreateInfoEXT createInfos[2];
-    u32 shaderCount = 0u;
-
-    createInfos[shaderCount] = VkShaderCreateInfoEXT{};
-    createInfos[shaderCount].sType = VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT;
-    createInfos[shaderCount].flags = hasFragment
-        ? static_cast<VkShaderCreateFlagsEXT>(VK_SHADER_CREATE_LINK_STAGE_BIT_EXT)
-        : 0u;
+    u32 shaderCount = 1u;
+    createInfos[0] = makeShaderInfo(*pGeometryStage, *pGeometryHeader);
     if (usesMeshShader)
     {
-        createInfos[shaderCount].flags |= VK_SHADER_CREATE_NO_TASK_SHADER_BIT_EXT;
+        createInfos[0].flags |= VK_SHADER_CREATE_NO_TASK_SHADER_BIT_EXT;
     }
-    createInfos[shaderCount].stage = StageFlagLut[static_cast<u32>(geometryStage)];
-    createInfos[shaderCount].nextStage = hasFragment
-        ? static_cast<VkShaderStageFlags>(VK_SHADER_STAGE_FRAGMENT_BIT)
-        : 0u;
-    createInfos[shaderCount].codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT;
-    createInfos[shaderCount].codeSize = static_cast<usize>(pGeometryHeader->spvSizeBytes);
-    createInfos[shaderCount].pCode = pGeometryStage->pBlobBytes + pGeometryHeader->spvOffsetBytes;
-    createInfos[shaderCount].pName = pGeometryHeader->entryPoint;
-    createInfos[shaderCount].pushConstantRangeCount = (pDesc->pushDataSizeBytes > 0u) ? 1u : 0u;
-    createInfos[shaderCount].pPushConstantRanges = (pDesc->pushDataSizeBytes > 0u) ? &pushRange : nullptr;
-    shaderCount += 1u;
-
     if (hasFragment)
     {
-        createInfos[shaderCount] = VkShaderCreateInfoEXT{};
-        createInfos[shaderCount].sType = VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT;
-        createInfos[shaderCount].flags = VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
-        createInfos[shaderCount].stage = StageFlagLut[static_cast<u32>(AssetShaderStage::Fragment)];
-        createInfos[shaderCount].nextStage = 0u;
-        createInfos[shaderCount].codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT;
-        createInfos[shaderCount].codeSize = static_cast<usize>(pFragHeader->spvSizeBytes);
-        createInfos[shaderCount].pCode = pDesc->fragment.pBlobBytes + pFragHeader->spvOffsetBytes;
-        createInfos[shaderCount].pName = pFragHeader->entryPoint;
-        createInfos[shaderCount].pushConstantRangeCount = (pDesc->pushDataSizeBytes > 0u) ? 1u : 0u;
-        createInfos[shaderCount].pPushConstantRanges = (pDesc->pushDataSizeBytes > 0u) ? &pushRange : nullptr;
-        shaderCount += 1u;
+        createInfos[0].flags |= VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
+        createInfos[0].nextStage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        createInfos[1] = makeShaderInfo(pDesc->fragment, *pFragHeader);
+        createInfos[1].flags = VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
+        shaderCount = 2u;
+    }
+
+    GfxPso *pPso = allocatePso(pDevice);
+    if (pPso == nullptr)
+    {
+        return nullptr;
     }
 
     VkShaderEXT shaders[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
-    const VkResult vkResult = vkCreateShadersEXT(pDevice->hDevice, shaderCount, createInfos, nullptr, shaders);
-    if (vkResult != VK_SUCCESS)
-    {
-        if (hPipelineLayout != VK_NULL_HANDLE)
-        {
-            vkDestroyPipelineLayout(pDevice->hDevice, hPipelineLayout, nullptr);
-        }
-        platformLogError("vkCreateShadersEXT failed for graphics PSO.");
-        return nullptr;
-    }
-
-    GfxPso *pPso = nullptr;
-    for (u32 i = 0u; i < MaxPsos; i += 1u)
-    {
-        if (!pDevice->psoPool[i].inUse)
-        {
-            pPso = &pDevice->psoPool[i];
-            break;
-        }
-    }
-
-    if (pPso == nullptr)
-    {
-        for (u32 i = 0u; i < shaderCount; i += 1u)
-        {
-            if (shaders[i] != VK_NULL_HANDLE)
-            {
-                vkDestroyShaderEXT(pDevice->hDevice, shaders[i], nullptr);
-            }
-        }
-        if (hPipelineLayout != VK_NULL_HANDLE)
-        {
-            vkDestroyPipelineLayout(pDevice->hDevice, hPipelineLayout, nullptr);
-        }
-        return nullptr;
-    }
-    zeroBytes(pPso, sizeof(GfxPso));
-
-    pPso->pDevice = pDevice;
+    const VkResult vkResult = createShaders(pDevice, createInfos, shaderCount, shaders);
     pPso->hVertexShader = usesMeshShader ? VK_NULL_HANDLE : shaders[0];
     pPso->hMeshShader = usesMeshShader ? shaders[0] : VK_NULL_HANDLE;
-    pPso->hFragmentShader = hasFragment ? shaders[1] : VK_NULL_HANDLE;
-    pPso->hPipelineLayout = hPipelineLayout;
-    pPso->pushStageFlags = pushRange.stageFlags;
-    pPso->pushDataSizeBytes = pDesc->pushDataSizeBytes;
+    pPso->hFragmentShader = shaders[1];
+    if (vkResult != VK_SUCCESS)
+    {
+        platformLogError("vkCreateShadersEXT failed for graphics PSO.");
+        gfxDestroyPso(pPso);
+        return nullptr;
+    }
+
     pPso->depthMode = pDesc->depthMode;
     pPso->cullMode = pDesc->cullMode;
     pPso->colorTargetCount = (pDesc->colorTargetCount > MaxColorAttachments)
         ? MaxColorAttachments
         : pDesc->colorTargetCount;
-    pPso->inUse = true;
 
     for (u32 i = 0u; i < pPso->colorTargetCount; i += 1u)
     {
@@ -2652,9 +2877,9 @@ void gfxDestroyPso(GfxPso *pPso)
         {
             vkDestroyShaderEXT(pPso->pDevice->hDevice, pPso->hFragmentShader, nullptr);
         }
-        if (pPso->hPipelineLayout != VK_NULL_HANDLE)
+        if (pPso->hComputeShader != VK_NULL_HANDLE)
         {
-            vkDestroyPipelineLayout(pPso->pDevice->hDevice, pPso->hPipelineLayout, nullptr);
+            vkDestroyShaderEXT(pPso->pDevice->hDevice, pPso->hComputeShader, nullptr);
         }
     }
 
@@ -2668,21 +2893,31 @@ void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso)
         return;
     }
 
-    // The unused geometry stage must be bound to null, or it would conflict with the active one.
-    const VkShaderStageFlagBits stages[3] =
+    pCommands->pActivePso = pPso;
+    if (pPso->hComputeShader != VK_NULL_HANDLE)
+    {
+        const VkShaderStageFlagBits computeStage = VK_SHADER_STAGE_COMPUTE_BIT;
+        vkCmdBindShadersEXT(pCommands->hCommandBuffer, 1u, &computeStage, &pPso->hComputeShader);
+        return;
+    }
+
+    // Unused stages must be bound to null explicitly for every enabled shader feature.
+    const VkShaderStageFlagBits stages[4] =
     {
         VK_SHADER_STAGE_VERTEX_BIT,
+        VK_SHADER_STAGE_GEOMETRY_BIT,
         VK_SHADER_STAGE_MESH_BIT_EXT,
         VK_SHADER_STAGE_FRAGMENT_BIT
     };
-    const VkShaderEXT shaders[3] =
+    const VkShaderEXT shaders[4] =
     {
         pPso->hVertexShader,
+        VK_NULL_HANDLE,
         pPso->hMeshShader,
         pPso->hFragmentShader
     };
 
-    vkCmdBindShadersEXT(pCommands->hCommandBuffer, 3u, stages, shaders);
+    vkCmdBindShadersEXT(pCommands->hCommandBuffer, 4u, stages, shaders);
     vkCmdSetCullMode(pCommands->hCommandBuffer, CullModeLut[static_cast<u32>(pPso->cullMode)]);
     vkCmdSetDepthTestEnable(pCommands->hCommandBuffer,
                             (pPso->depthMode != GfxDepthMode::Disabled) ? VK_TRUE : VK_FALSE);
@@ -2712,26 +2947,20 @@ void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso)
     vkCmdSetColorBlendEnableEXT(pCommands->hCommandBuffer, 0u, targetCount, blendEnables);
     vkCmdSetColorBlendEquationEXT(pCommands->hCommandBuffer, 0u, targetCount, blendEquations);
     vkCmdSetColorWriteMaskEXT(pCommands->hCommandBuffer, 0u, targetCount, writeMasks);
-    pCommands->pActivePso = pPso;
 }
 
 static void pushRootAddress(GfxCommandBuffer *pCommands, u64 rootAddress)
 {
-    const GfxPso *pPso = pCommands->pActivePso;
-    if ((rootAddress == 0u) || (pPso == nullptr) || (pPso->hPipelineLayout == VK_NULL_HANDLE) ||
-        (pPso->pushDataSizeBytes < sizeof(u64)))
+    if (rootAddress == 0u)
     {
         return;
     }
 
-    vkCmdPushConstants(
-        pCommands->hCommandBuffer,
-        pPso->hPipelineLayout,
-        pPso->pushStageFlags,
-        0u,
-        static_cast<u32>(sizeof(u64)),
-        &rootAddress
-    );
+    VkPushDataInfoEXT pushInfo{};
+    pushInfo.sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT;
+    pushInfo.data.address = &rootAddress;
+    pushInfo.data.size = sizeof(rootAddress);
+    vkCmdPushDataEXT(pCommands->hCommandBuffer, &pushInfo);
 }
 
 void gfxDraw(GfxCommandBuffer *pCommands, u64 rootAddress, u32 vertexCount,
@@ -2746,7 +2975,20 @@ void gfxDraw(GfxCommandBuffer *pCommands, u64 rootAddress, u32 vertexCount,
     vkCmdDraw(pCommands->hCommandBuffer, vertexCount, instanceCount, firstVertex, firstInstance);
 }
 
-void gfxDrawMeshTasks(GfxCommandBuffer *pCommands, u64 rootAddress, u32 groupCount)
+void gfxDrawMeshTasksIndirect(GfxCommandBuffer *pCommands, u64 rootAddress, const GfxGpuHeap *pArgsHeap,
+                              u64 argsOffsetBytes)
+{
+    if ((pCommands == nullptr) || (pArgsHeap == nullptr) || (pArgsHeap->pOwner == nullptr))
+    {
+        return;
+    }
+
+    pushRootAddress(pCommands, rootAddress);
+    vkCmdDrawMeshTasksIndirectEXT(pCommands->hCommandBuffer, pArgsHeap->pOwner->hBuffer, argsOffsetBytes, 1u,
+                                  static_cast<u32>(sizeof(VkDrawMeshTasksIndirectCommandEXT)));
+}
+
+void gfxDispatch(GfxCommandBuffer *pCommands, u64 rootAddress, glm::uvec3 groupCount)
 {
     if (pCommands == nullptr)
     {
@@ -2754,5 +2996,5 @@ void gfxDrawMeshTasks(GfxCommandBuffer *pCommands, u64 rootAddress, u32 groupCou
     }
 
     pushRootAddress(pCommands, rootAddress);
-    vkCmdDrawMeshTasksEXT(pCommands->hCommandBuffer, groupCount, 1u, 1u);
+    vkCmdDispatch(pCommands->hCommandBuffer, groupCount.x, groupCount.y, groupCount.z);
 }

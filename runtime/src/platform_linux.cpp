@@ -409,6 +409,13 @@ static void onKeyboardKey(void *pData, wl_keyboard *pKeyboard, u32 serial, u32 t
             pWindow->input.cameraResetPressed = true;
         }
     }
+    else if ((keysym == XKB_KEY_m) || (keysym == XKB_KEY_M))
+    {
+        if (isPressed)
+        {
+            pWindow->input.shadingModePressed = true;
+        }
+    }
 }
 
 static void onKeyboardModifiers(void *pData, wl_keyboard *pKeyboard, u32 serial,
@@ -783,6 +790,7 @@ bool platformPumpEvents(PlatformWindow *pWindow)
 
     pWindow->input.vsyncTogglePressed = false;
     pWindow->input.cameraResetPressed = false;
+    pWindow->input.shadingModePressed = false;
     pWindow->input.scrollDelta = 0.0f;
 
     while (wl_display_prepare_read(pWindow->pDisplay) != 0)

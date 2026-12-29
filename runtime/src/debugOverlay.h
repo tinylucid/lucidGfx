@@ -15,6 +15,8 @@ struct DebugOverlayMetrics
     u64 cpuWorkNs;
     u64 gpuFrameNs;
     u64 frameIndex;
+    u32 visibleClusterCount;
+    u32 totalClusterCount;
     glm::uvec2 extent;
     u32 swapchainImageCount;
     const char *pPresentMode;
