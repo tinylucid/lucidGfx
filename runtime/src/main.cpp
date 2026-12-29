@@ -25,6 +25,89 @@ static const char *const FragmentShaderPaths[] =
 #endif
 };
 
+#if defined(LUCID_DEBUG)
+static u32 appendText(char *pDst, u32 pos, u32 cap, const char *pText)
+{
+    u32 i = 0u;
+    while ((pText[i] != '\0') && (pos + 1u < cap))
+    {
+        pDst[pos] = pText[i];
+        pos += 1u;
+        i += 1u;
+    }
+    pDst[pos] = '\0';
+    return pos;
+}
+
+static u32 appendU64(char *pDst, u32 pos, u32 cap, u64 value)
+{
+    char digits[24];
+    u32 digitCount = 0u;
+    if (value == 0u)
+    {
+        digits[digitCount] = '0';
+        digitCount += 1u;
+    }
+    else
+    {
+        while (value > 0u)
+        {
+            digits[digitCount] = static_cast<char>('0' + (value % 10u));
+            value /= 10u;
+            digitCount += 1u;
+        }
+    }
+
+    while ((digitCount > 0u) && (pos + 1u < cap))
+    {
+        digitCount -= 1u;
+        pDst[pos] = digits[digitCount];
+        pos += 1u;
+    }
+    pDst[pos] = '\0';
+    return pos;
+}
+
+static void logResizeDebug(u32 width, u32 height)
+{
+    char line[64];
+    u32 pos = 0u;
+    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), "Resize: ");
+    pos = appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), static_cast<u64>(width));
+    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), "x");
+    appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), static_cast<u64>(height));
+    platformLogInfo(line);
+}
+
+static void logFpsDebug(u64 frameCount, u64 elapsedNs)
+{
+    if ((frameCount == 0u) || (elapsedNs == 0u))
+    {
+        return;
+    }
+
+    const u64 fps = (frameCount * NanosPerSecond) / elapsedNs;
+    const u64 avgFrameUs = (elapsedNs / frameCount) / 1000ull;
+    const u64 avgMsWhole = avgFrameUs / 1000ull;
+    const u64 avgMsFrac = (avgFrameUs % 1000ull) / 10ull;
+
+    char line[96];
+    u32 pos = 0u;
+    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), "FPS: ");
+    pos = appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), fps);
+    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), " (");
+    pos = appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), avgMsWhole);
+    pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), ".");
+    if (avgMsFrac < 10ull)
+    {
+        pos = appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), "0");
+    }
+    pos = appendU64(line, pos, static_cast<u32>(ARRAY_COUNT(line)), avgMsFrac);
+    appendText(line, pos, static_cast<u32>(ARRAY_COUNT(line)), " ms)");
+    platformLogInfo(line);
+}
+#endif
+
 static bool loadShaderBlob(const char *const *ppPaths, u32 pathCount,
                            void *pDstBuffer, u64 dstCapacityBytes,
                            u8 **ppOutData, u64 *pOutSizeBytes)
@@ -159,6 +242,16 @@ int main()
     bool vsyncEnabled = true;
     u64 nextFrameNs = platformGetTimeNs();
     u64 lastFrameNs = nextFrameNs;
+#if defined(LUCID_DEBUG)
+    static constexpr u64 ResizeLogDebounceNs = 250000000ull;
+    u64 fpsWindowStartNs = nextFrameNs;
+    u64 fpsFrameCount = 0u;
+    u64 lastResizeNs = 0u;
+    u32 pendingLogWidth = initialNativeWindow.width;
+    u32 pendingLogHeight = initialNativeWindow.height;
+    bool hasPendingResizeLog = false;
+    logResizeDebug(initialNativeWindow.width, initialNativeWindow.height);
+#endif
 
     while (platformPumpEvents(&window))
     {
@@ -175,7 +268,23 @@ int main()
         }
 
         const PlatformNativeWindow nativeWindow = platformGetNativeWindow(&window);
-        (void)platformConsumeResizeFlag(&window);
+        if (platformConsumeResizeFlag(&window))
+        {
+#if defined(LUCID_DEBUG)
+            pendingLogWidth = nativeWindow.width;
+            pendingLogHeight = nativeWindow.height;
+            lastResizeNs = nowNs;
+            hasPendingResizeLog = true;
+#endif
+        }
+
+#if defined(LUCID_DEBUG)
+        if (hasPendingResizeLog && ((nowNs - lastResizeNs) >= ResizeLogDebounceNs))
+        {
+            logResizeDebug(pendingLogWidth, pendingLogHeight);
+            hasPendingResizeLog = false;
+        }
+#endif
 
         if (frameValue >= FramesInFlight)
         {
@@ -245,6 +354,18 @@ int main()
         {
             nextFrameNs = platformGetTimeNs();
         }
+
+#if defined(LUCID_DEBUG)
+        fpsFrameCount += 1u;
+        const u64 fpsNowNs = platformGetTimeNs();
+        const u64 fpsElapsedNs = fpsNowNs - fpsWindowStartNs;
+        if (fpsElapsedNs >= NanosPerSecond)
+        {
+            logFpsDebug(fpsFrameCount, fpsElapsedNs);
+            fpsWindowStartNs = fpsNowNs;
+            fpsFrameCount = 0u;
+        }
+#endif
     }
 
     gfxWaitIdle(pDevice);

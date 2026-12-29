@@ -47,7 +47,7 @@ All types are declared with `struct`. `class` and `typedef struct` are banned.
 
    * Holds owned resources, Vulkan handles, or invariants.
 
-   * Non-static members use the `m_` prefix.
+   * Members have **no** `m_` prefix (public plain structs).
 
    * Copy and move are **deleted by default** via `DISALLOW_COPY_AND_MOVE(Type);`. Opt in only with a one-line justification comment.
 
@@ -92,13 +92,13 @@ Consistent `camelCase` throughout. Module prefixes replace namespaces on all pub
 | Variable, parameter, Data-struct member | `lowerCamelCase` | `lightDirection`, `clusterCount` | 
 | Pointer / Pointer-to-pointer | `p` / `pp` prefix (camelCase) | `pDevice`, `ppMappedData` | 
 | Handle (OS / Vulkan / opaque) | `h` prefix (camelCase) | `hFile`, `hShader` | 
-| Object-struct member | `m_` prefix | `m_pArena`, `m_hDevice` | 
+| Object-struct member | `lowerCamelCase` (no `m_` prefix) | `pArena`, `hDevice` | 
 | File-static / Global / Thread-local | `s_` / `g_` / `tls_` | `s_pAllocator`, `g_frameIndex` | 
 | Macro / define | `UPPERCASE_UNDERSCORE` | `DISALLOW_COPY_AND_MOVE` | 
 
 * **Types:** Use fixed-width types (`i8`..`i64`, `u8`..`u64`, `usize`) instead of `int`/`unsigned`. Use intrinsic types only for `char`, `bool`, `f32`, `f64`, `void`.
 
-* **Acronyms:** Do not capitalize acronyms (`m_lodLevel`, `hzbMipCount`, not `m_LODLevel`).
+* **Acronyms:** Do not capitalize acronyms (`lodLevel`, `hzbMipCount`, not `LODLevel`).
 
 * **Formatting:**
 

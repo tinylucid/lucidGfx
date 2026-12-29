@@ -151,40 +151,40 @@ static void writeLineFd(i32 fd, const char *pMessage)
 
 static void releaseKeyboard(PlatformWindow *pWindow)
 {
-    if (pWindow->m_pKeyboard != nullptr)
+    if (pWindow->pKeyboard != nullptr)
     {
-        wl_keyboard_destroy(pWindow->m_pKeyboard);
-        pWindow->m_pKeyboard = nullptr;
+        wl_keyboard_destroy(pWindow->pKeyboard);
+        pWindow->pKeyboard = nullptr;
     }
 }
 
 static void releasePointer(PlatformWindow *pWindow)
 {
-    if (pWindow->m_pPointer != nullptr)
+    if (pWindow->pPointer != nullptr)
     {
-        wl_pointer_destroy(pWindow->m_pPointer);
-        pWindow->m_pPointer = nullptr;
+        wl_pointer_destroy(pWindow->pPointer);
+        pWindow->pPointer = nullptr;
     }
 }
 
 static void releaseXkbState(PlatformWindow *pWindow)
 {
-    if (pWindow->m_pXkbState != nullptr)
+    if (pWindow->pXkbState != nullptr)
     {
-        xkb_state_unref(pWindow->m_pXkbState);
-        pWindow->m_pXkbState = nullptr;
+        xkb_state_unref(pWindow->pXkbState);
+        pWindow->pXkbState = nullptr;
     }
 
-    if (pWindow->m_pXkbKeymap != nullptr)
+    if (pWindow->pXkbKeymap != nullptr)
     {
-        xkb_keymap_unref(pWindow->m_pXkbKeymap);
-        pWindow->m_pXkbKeymap = nullptr;
+        xkb_keymap_unref(pWindow->pXkbKeymap);
+        pWindow->pXkbKeymap = nullptr;
     }
 
-    if (pWindow->m_pXkbContext != nullptr)
+    if (pWindow->pXkbContext != nullptr)
     {
-        xkb_context_unref(pWindow->m_pXkbContext);
-        pWindow->m_pXkbContext = nullptr;
+        xkb_context_unref(pWindow->pXkbContext);
+        pWindow->pXkbContext = nullptr;
     }
 }
 
@@ -198,21 +198,21 @@ static void onXdgSurfaceConfigure(void *pData, xdg_surface *pXdgSurface, u32 ser
     PlatformWindow *pWindow = asWindow(pData);
     xdg_surface_ack_configure(pXdgSurface, serial);
 
-    if (pWindow->m_hasPendingSize)
+    if (pWindow->hasPendingSize)
     {
-        const u32 newWidth = pWindow->m_pendingWidth;
-        const u32 newHeight = pWindow->m_pendingHeight;
-        pWindow->m_hasPendingSize = false;
+        const u32 newWidth = pWindow->pendingWidth;
+        const u32 newHeight = pWindow->pendingHeight;
+        pWindow->hasPendingSize = false;
 
-        if ((newWidth != pWindow->m_width) || (newHeight != pWindow->m_height))
+        if ((newWidth != pWindow->width) || (newHeight != pWindow->height))
         {
-            pWindow->m_width = newWidth;
-            pWindow->m_height = newHeight;
-            pWindow->m_wasResized = true;
+            pWindow->width = newWidth;
+            pWindow->height = newHeight;
+            pWindow->wasResized = true;
         }
     }
 
-    pWindow->m_isConfigured = true;
+    pWindow->isConfigured = true;
 }
 
 static void onXdgToplevelConfigure(void *pData, xdg_toplevel *pToplevel, i32 width, i32 height, wl_array *pStates)
@@ -220,16 +220,16 @@ static void onXdgToplevelConfigure(void *pData, xdg_toplevel *pToplevel, i32 wid
     PlatformWindow *pWindow = asWindow(pData);
     if ((width > 0) && (height > 0))
     {
-        pWindow->m_pendingWidth = static_cast<u32>(width);
-        pWindow->m_pendingHeight = static_cast<u32>(height);
-        pWindow->m_hasPendingSize = true;
+        pWindow->pendingWidth = static_cast<u32>(width);
+        pWindow->pendingHeight = static_cast<u32>(height);
+        pWindow->hasPendingSize = true;
     }
 }
 
 static void onXdgToplevelClose(void *pData, xdg_toplevel *pToplevel)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    pWindow->m_shouldClose = true;
+    pWindow->shouldClose = true;
 }
 
 static void onKeyboardKeymap(void *pData, wl_keyboard *pKeyboard, u32 format, i32 fd, u32 size)
@@ -256,7 +256,7 @@ static void onKeyboardKeymap(void *pData, wl_keyboard *pKeyboard, u32 format, i3
 
     const char *pKeymapText = static_cast<const char*>(pMapped);
     xkb_keymap *pKeymap = xkb_keymap_new_from_string(
-        pWindow->m_pXkbContext,
+        pWindow->pXkbContext,
         pKeymapText,
         XKB_KEYMAP_FORMAT_TEXT_V1,
         XKB_KEYMAP_COMPILE_NO_FLAGS
@@ -275,18 +275,18 @@ static void onKeyboardKeymap(void *pData, wl_keyboard *pKeyboard, u32 format, i3
         return;
     }
 
-    if (pWindow->m_pXkbState != nullptr)
+    if (pWindow->pXkbState != nullptr)
     {
-        xkb_state_unref(pWindow->m_pXkbState);
+        xkb_state_unref(pWindow->pXkbState);
     }
 
-    if (pWindow->m_pXkbKeymap != nullptr)
+    if (pWindow->pXkbKeymap != nullptr)
     {
-        xkb_keymap_unref(pWindow->m_pXkbKeymap);
+        xkb_keymap_unref(pWindow->pXkbKeymap);
     }
 
-    pWindow->m_pXkbKeymap = pKeymap;
-    pWindow->m_pXkbState = pState;
+    pWindow->pXkbKeymap = pKeymap;
+    pWindow->pXkbState = pState;
 }
 
 static void onKeyboardEnter(void *pData, wl_keyboard *pKeyboard, u32 serial, wl_surface *pSurface, wl_array *pKeys)
@@ -296,34 +296,34 @@ static void onKeyboardEnter(void *pData, wl_keyboard *pKeyboard, u32 serial, wl_
 static void onKeyboardLeave(void *pData, wl_keyboard *pKeyboard, u32 serial, wl_surface *pSurface)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    pWindow->m_input.escapePressed = false;
+    pWindow->input.escapePressed = false;
 }
 
 static void onKeyboardKey(void *pData, wl_keyboard *pKeyboard, u32 serial, u32 timeMs, u32 key, u32 state)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    if (pWindow->m_pXkbState == nullptr)
+    if (pWindow->pXkbState == nullptr)
     {
         return;
     }
 
     const u32 xkbKeycode = key + 8u;
-    const xkb_keysym_t keysym = xkb_state_key_get_one_sym(pWindow->m_pXkbState, xkbKeycode);
+    const xkb_keysym_t keysym = xkb_state_key_get_one_sym(pWindow->pXkbState, xkbKeycode);
     const bool isPressed = (state == WL_KEYBOARD_KEY_STATE_PRESSED);
 
     if (keysym == XKB_KEY_Escape)
     {
-        pWindow->m_input.escapePressed = isPressed;
+        pWindow->input.escapePressed = isPressed;
         if (isPressed)
         {
-            pWindow->m_shouldClose = true;
+            pWindow->shouldClose = true;
         }
     }
     else if ((keysym == XKB_KEY_v) || (keysym == XKB_KEY_V))
     {
         if (isPressed)
         {
-            pWindow->m_input.vsyncTogglePressed = true;
+            pWindow->input.vsyncTogglePressed = true;
         }
     }
 }
@@ -332,9 +332,9 @@ static void onKeyboardModifiers(void *pData, wl_keyboard *pKeyboard, u32 serial,
                                 u32 modsDepressed, u32 modsLatched, u32 modsLocked, u32 group)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    if (pWindow->m_pXkbState != nullptr)
+    if (pWindow->pXkbState != nullptr)
     {
-        xkb_state_update_mask(pWindow->m_pXkbState, modsDepressed, modsLatched, modsLocked, 0u, 0u, group);
+        xkb_state_update_mask(pWindow->pXkbState, modsDepressed, modsLatched, modsLocked, 0u, 0u, group);
     }
 }
 
@@ -346,22 +346,22 @@ static void onPointerEnter(void *pData, wl_pointer *pPointer, u32 serial, wl_sur
                            wl_fixed_t surfaceX, wl_fixed_t surfaceY)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    pWindow->m_input.pointerInside = true;
-    pWindow->m_input.pointerX = static_cast<f32>(wl_fixed_to_double(surfaceX));
-    pWindow->m_input.pointerY = static_cast<f32>(wl_fixed_to_double(surfaceY));
+    pWindow->input.pointerInside = true;
+    pWindow->input.pointerX = static_cast<f32>(wl_fixed_to_double(surfaceX));
+    pWindow->input.pointerY = static_cast<f32>(wl_fixed_to_double(surfaceY));
 }
 
 static void onPointerLeave(void *pData, wl_pointer *pPointer, u32 serial, wl_surface *pSurface)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    pWindow->m_input.pointerInside = false;
+    pWindow->input.pointerInside = false;
 }
 
 static void onPointerMotion(void *pData, wl_pointer *pPointer, u32 timeMs, wl_fixed_t surfaceX, wl_fixed_t surfaceY)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    pWindow->m_input.pointerX = static_cast<f32>(wl_fixed_to_double(surfaceX));
-    pWindow->m_input.pointerY = static_cast<f32>(wl_fixed_to_double(surfaceY));
+    pWindow->input.pointerX = static_cast<f32>(wl_fixed_to_double(surfaceX));
+    pWindow->input.pointerY = static_cast<f32>(wl_fixed_to_double(surfaceY));
 }
 
 static void onPointerButton(void *pData, wl_pointer *pPointer, u32 serial, u32 timeMs, u32 button, u32 state)
@@ -398,28 +398,28 @@ static void onSeatCapabilities(void *pData, wl_seat *pSeat, u32 capabilities)
     const bool hasKeyboard = (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0u;
     const bool hasPointer = (capabilities & WL_SEAT_CAPABILITY_POINTER) != 0u;
 
-    if (hasKeyboard && (pWindow->m_pKeyboard == nullptr))
+    if (hasKeyboard && (pWindow->pKeyboard == nullptr))
     {
-        pWindow->m_pKeyboard = wl_seat_get_keyboard(pSeat);
-        if (pWindow->m_pKeyboard != nullptr)
+        pWindow->pKeyboard = wl_seat_get_keyboard(pSeat);
+        if (pWindow->pKeyboard != nullptr)
         {
-            wl_keyboard_add_listener(pWindow->m_pKeyboard, &s_keyboardListener, pWindow);
+            wl_keyboard_add_listener(pWindow->pKeyboard, &s_keyboardListener, pWindow);
         }
     }
-    else if (!hasKeyboard && (pWindow->m_pKeyboard != nullptr))
+    else if (!hasKeyboard && (pWindow->pKeyboard != nullptr))
     {
         releaseKeyboard(pWindow);
     }
 
-    if (hasPointer && (pWindow->m_pPointer == nullptr))
+    if (hasPointer && (pWindow->pPointer == nullptr))
     {
-        pWindow->m_pPointer = wl_seat_get_pointer(pSeat);
-        if (pWindow->m_pPointer != nullptr)
+        pWindow->pPointer = wl_seat_get_pointer(pSeat);
+        if (pWindow->pPointer != nullptr)
         {
-            wl_pointer_add_listener(pWindow->m_pPointer, &s_pointerListener, pWindow);
+            wl_pointer_add_listener(pWindow->pPointer, &s_pointerListener, pWindow);
         }
     }
-    else if (!hasPointer && (pWindow->m_pPointer != nullptr))
+    else if (!hasPointer && (pWindow->pPointer != nullptr))
     {
         releasePointer(pWindow);
     }
@@ -436,36 +436,36 @@ static void onRegistryGlobal(void *pData, wl_registry *pRegistry, u32 name, cons
     if (strcmp(pInterface, wl_compositor_interface.name) == 0)
     {
         const u32 bindVersion = (version < 4u) ? version : 4u;
-        pWindow->m_pCompositor = static_cast<wl_compositor*>(
+        pWindow->pCompositor = static_cast<wl_compositor*>(
             wl_registry_bind(pRegistry, name, &wl_compositor_interface, bindVersion)
         );
     }
     else if (strcmp(pInterface, xdg_wm_base_interface.name) == 0)
     {
         const u32 bindVersion = (version < 2u) ? version : 2u;
-        pWindow->m_pXdgWmBase = static_cast<xdg_wm_base*>(
+        pWindow->pXdgWmBase = static_cast<xdg_wm_base*>(
             wl_registry_bind(pRegistry, name, &xdg_wm_base_interface, bindVersion)
         );
-        if (pWindow->m_pXdgWmBase != nullptr)
+        if (pWindow->pXdgWmBase != nullptr)
         {
-            xdg_wm_base_add_listener(pWindow->m_pXdgWmBase, &s_xdgWmBaseListener, pWindow);
+            xdg_wm_base_add_listener(pWindow->pXdgWmBase, &s_xdgWmBaseListener, pWindow);
         }
     }
     else if (strcmp(pInterface, zxdg_decoration_manager_v1_interface.name) == 0)
     {
-        pWindow->m_pDecorationManager = static_cast<zxdg_decoration_manager_v1*>(
+        pWindow->pDecorationManager = static_cast<zxdg_decoration_manager_v1*>(
             wl_registry_bind(pRegistry, name, &zxdg_decoration_manager_v1_interface, 1u)
         );
     }
     else if (strcmp(pInterface, wl_seat_interface.name) == 0)
     {
         const u32 bindVersion = (version < 5u) ? version : 5u;
-        pWindow->m_pSeat = static_cast<wl_seat*>(
+        pWindow->pSeat = static_cast<wl_seat*>(
             wl_registry_bind(pRegistry, name, &wl_seat_interface, bindVersion)
         );
-        if (pWindow->m_pSeat != nullptr)
+        if (pWindow->pSeat != nullptr)
         {
-            wl_seat_add_listener(pWindow->m_pSeat, &s_seatListener, pWindow);
+            wl_seat_add_listener(pWindow->pSeat, &s_seatListener, pWindow);
         }
     }
 }
@@ -481,102 +481,102 @@ PlatformResult platformCreateWindow(const PlatformWindowDesc *pDesc, PlatformWin
         return PlatformResult::InvalidArgument;
     }
 
-    pOutWindow->m_width = pDesc->width;
-    pOutWindow->m_height = pDesc->height;
-    pOutWindow->m_shouldClose = false;
-    pOutWindow->m_isConfigured = false;
-    pOutWindow->m_hasPendingSize = false;
-    pOutWindow->m_wasResized = false;
+    pOutWindow->width = pDesc->width;
+    pOutWindow->height = pDesc->height;
+    pOutWindow->shouldClose = false;
+    pOutWindow->isConfigured = false;
+    pOutWindow->hasPendingSize = false;
+    pOutWindow->wasResized = false;
 
-    pOutWindow->m_pXkbContext = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    if (pOutWindow->m_pXkbContext == nullptr)
+    pOutWindow->pXkbContext = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if (pOutWindow->pXkbContext == nullptr)
     {
         platformLogError("Failed to create xkb context.");
         platformDestroyWindow(pOutWindow);
         return PlatformResult::PlatformError;
     }
 
-    pOutWindow->m_pDisplay = wl_display_connect(nullptr);
-    if (pOutWindow->m_pDisplay == nullptr)
+    pOutWindow->pDisplay = wl_display_connect(nullptr);
+    if (pOutWindow->pDisplay == nullptr)
     {
         platformLogError("Failed to connect to Wayland display.");
         platformDestroyWindow(pOutWindow);
         return PlatformResult::PlatformError;
     }
 
-    pOutWindow->m_pRegistry = wl_display_get_registry(pOutWindow->m_pDisplay);
-    if (pOutWindow->m_pRegistry == nullptr)
+    pOutWindow->pRegistry = wl_display_get_registry(pOutWindow->pDisplay);
+    if (pOutWindow->pRegistry == nullptr)
     {
         platformLogError("Failed to acquire Wayland registry.");
         platformDestroyWindow(pOutWindow);
         return PlatformResult::PlatformError;
     }
 
-    wl_registry_add_listener(pOutWindow->m_pRegistry, &s_registryListener, pOutWindow);
-    wl_display_roundtrip(pOutWindow->m_pDisplay);
+    wl_registry_add_listener(pOutWindow->pRegistry, &s_registryListener, pOutWindow);
+    wl_display_roundtrip(pOutWindow->pDisplay);
 
-    if ((pOutWindow->m_pCompositor == nullptr) || (pOutWindow->m_pXdgWmBase == nullptr))
+    if ((pOutWindow->pCompositor == nullptr) || (pOutWindow->pXdgWmBase == nullptr))
     {
         platformLogError("Wayland compositor or xdg_wm_base interface is unavailable.");
         platformDestroyWindow(pOutWindow);
         return PlatformResult::PlatformError;
     }
 
-    pOutWindow->m_pSurface = wl_compositor_create_surface(pOutWindow->m_pCompositor);
-    if (pOutWindow->m_pSurface == nullptr)
+    pOutWindow->pSurface = wl_compositor_create_surface(pOutWindow->pCompositor);
+    if (pOutWindow->pSurface == nullptr)
     {
         platformLogError("Failed to create Wayland surface.");
         platformDestroyWindow(pOutWindow);
         return PlatformResult::PlatformError;
     }
 
-    pOutWindow->m_pXdgSurface = xdg_wm_base_get_xdg_surface(pOutWindow->m_pXdgWmBase, pOutWindow->m_pSurface);
-    if (pOutWindow->m_pXdgSurface == nullptr)
+    pOutWindow->pXdgSurface = xdg_wm_base_get_xdg_surface(pOutWindow->pXdgWmBase, pOutWindow->pSurface);
+    if (pOutWindow->pXdgSurface == nullptr)
     {
         platformLogError("Failed to create xdg_surface.");
         platformDestroyWindow(pOutWindow);
         return PlatformResult::PlatformError;
     }
 
-    xdg_surface_add_listener(pOutWindow->m_pXdgSurface, &s_xdgSurfaceListener, pOutWindow);
+    xdg_surface_add_listener(pOutWindow->pXdgSurface, &s_xdgSurfaceListener, pOutWindow);
 
-    pOutWindow->m_pXdgToplevel = xdg_surface_get_toplevel(pOutWindow->m_pXdgSurface);
-    if (pOutWindow->m_pXdgToplevel == nullptr)
+    pOutWindow->pXdgToplevel = xdg_surface_get_toplevel(pOutWindow->pXdgSurface);
+    if (pOutWindow->pXdgToplevel == nullptr)
     {
         platformLogError("Failed to create xdg_toplevel.");
         platformDestroyWindow(pOutWindow);
         return PlatformResult::PlatformError;
     }
 
-    xdg_toplevel_add_listener(pOutWindow->m_pXdgToplevel, &s_xdgToplevelListener, pOutWindow);
-    xdg_toplevel_set_app_id(pOutWindow->m_pXdgToplevel, "lucidGfx");
-    xdg_toplevel_set_min_size(pOutWindow->m_pXdgToplevel, 256, 256);
+    xdg_toplevel_add_listener(pOutWindow->pXdgToplevel, &s_xdgToplevelListener, pOutWindow);
+    xdg_toplevel_set_app_id(pOutWindow->pXdgToplevel, "lucidGfx");
+    xdg_toplevel_set_min_size(pOutWindow->pXdgToplevel, 256, 256);
     if (pDesc->pTitle != nullptr)
     {
-        xdg_toplevel_set_title(pOutWindow->m_pXdgToplevel, pDesc->pTitle);
+        xdg_toplevel_set_title(pOutWindow->pXdgToplevel, pDesc->pTitle);
     }
 
-    if (pOutWindow->m_pDecorationManager != nullptr)
+    if (pOutWindow->pDecorationManager != nullptr)
     {
-        pOutWindow->m_pToplevelDecoration = zxdg_decoration_manager_v1_get_toplevel_decoration(
-            pOutWindow->m_pDecorationManager,
-            pOutWindow->m_pXdgToplevel
+        pOutWindow->pToplevelDecoration = zxdg_decoration_manager_v1_get_toplevel_decoration(
+            pOutWindow->pDecorationManager,
+            pOutWindow->pXdgToplevel
         );
-        if (pOutWindow->m_pToplevelDecoration != nullptr)
+        if (pOutWindow->pToplevelDecoration != nullptr)
         {
-            zxdg_toplevel_decoration_v1_add_listener(pOutWindow->m_pToplevelDecoration,
+            zxdg_toplevel_decoration_v1_add_listener(pOutWindow->pToplevelDecoration,
                                                      &s_decorationListener, pOutWindow);
-            zxdg_toplevel_decoration_v1_set_mode(pOutWindow->m_pToplevelDecoration,
+            zxdg_toplevel_decoration_v1_set_mode(pOutWindow->pToplevelDecoration,
                                                  ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
         }
     }
 
-    wl_surface_commit(pOutWindow->m_pSurface);
-    wl_display_roundtrip(pOutWindow->m_pDisplay);
+    wl_surface_commit(pOutWindow->pSurface);
+    wl_display_roundtrip(pOutWindow->pDisplay);
 
-    while (!pOutWindow->m_isConfigured && !pOutWindow->m_shouldClose)
+    while (!pOutWindow->isConfigured && !pOutWindow->shouldClose)
     {
-        if (wl_display_dispatch(pOutWindow->m_pDisplay) < 0)
+        if (wl_display_dispatch(pOutWindow->pDisplay) < 0)
         {
             platformLogError("Wayland dispatch failed during initial configure.");
             platformDestroyWindow(pOutWindow);
@@ -597,64 +597,64 @@ void platformDestroyWindow(PlatformWindow *pWindow)
     releaseKeyboard(pWindow);
     releasePointer(pWindow);
 
-    if (pWindow->m_pToplevelDecoration != nullptr)
+    if (pWindow->pToplevelDecoration != nullptr)
     {
-        zxdg_toplevel_decoration_v1_destroy(pWindow->m_pToplevelDecoration);
-        pWindow->m_pToplevelDecoration = nullptr;
+        zxdg_toplevel_decoration_v1_destroy(pWindow->pToplevelDecoration);
+        pWindow->pToplevelDecoration = nullptr;
     }
 
-    if (pWindow->m_pXdgToplevel != nullptr)
+    if (pWindow->pXdgToplevel != nullptr)
     {
-        xdg_toplevel_destroy(pWindow->m_pXdgToplevel);
-        pWindow->m_pXdgToplevel = nullptr;
+        xdg_toplevel_destroy(pWindow->pXdgToplevel);
+        pWindow->pXdgToplevel = nullptr;
     }
 
-    if (pWindow->m_pXdgSurface != nullptr)
+    if (pWindow->pXdgSurface != nullptr)
     {
-        xdg_surface_destroy(pWindow->m_pXdgSurface);
-        pWindow->m_pXdgSurface = nullptr;
+        xdg_surface_destroy(pWindow->pXdgSurface);
+        pWindow->pXdgSurface = nullptr;
     }
 
-    if (pWindow->m_pSurface != nullptr)
+    if (pWindow->pSurface != nullptr)
     {
-        wl_surface_destroy(pWindow->m_pSurface);
-        pWindow->m_pSurface = nullptr;
+        wl_surface_destroy(pWindow->pSurface);
+        pWindow->pSurface = nullptr;
     }
 
-    if (pWindow->m_pDecorationManager != nullptr)
+    if (pWindow->pDecorationManager != nullptr)
     {
-        zxdg_decoration_manager_v1_destroy(pWindow->m_pDecorationManager);
-        pWindow->m_pDecorationManager = nullptr;
+        zxdg_decoration_manager_v1_destroy(pWindow->pDecorationManager);
+        pWindow->pDecorationManager = nullptr;
     }
 
-    if (pWindow->m_pSeat != nullptr)
+    if (pWindow->pSeat != nullptr)
     {
-        wl_seat_destroy(pWindow->m_pSeat);
-        pWindow->m_pSeat = nullptr;
+        wl_seat_destroy(pWindow->pSeat);
+        pWindow->pSeat = nullptr;
     }
 
-    if (pWindow->m_pXdgWmBase != nullptr)
+    if (pWindow->pXdgWmBase != nullptr)
     {
-        xdg_wm_base_destroy(pWindow->m_pXdgWmBase);
-        pWindow->m_pXdgWmBase = nullptr;
+        xdg_wm_base_destroy(pWindow->pXdgWmBase);
+        pWindow->pXdgWmBase = nullptr;
     }
 
-    if (pWindow->m_pCompositor != nullptr)
+    if (pWindow->pCompositor != nullptr)
     {
-        wl_compositor_destroy(pWindow->m_pCompositor);
-        pWindow->m_pCompositor = nullptr;
+        wl_compositor_destroy(pWindow->pCompositor);
+        pWindow->pCompositor = nullptr;
     }
 
-    if (pWindow->m_pRegistry != nullptr)
+    if (pWindow->pRegistry != nullptr)
     {
-        wl_registry_destroy(pWindow->m_pRegistry);
-        pWindow->m_pRegistry = nullptr;
+        wl_registry_destroy(pWindow->pRegistry);
+        pWindow->pRegistry = nullptr;
     }
 
-    if (pWindow->m_pDisplay != nullptr)
+    if (pWindow->pDisplay != nullptr)
     {
-        wl_display_disconnect(pWindow->m_pDisplay);
-        pWindow->m_pDisplay = nullptr;
+        wl_display_disconnect(pWindow->pDisplay);
+        pWindow->pDisplay = nullptr;
     }
 
     releaseXkbState(pWindow);
@@ -662,54 +662,54 @@ void platformDestroyWindow(PlatformWindow *pWindow)
 
 bool platformPumpEvents(PlatformWindow *pWindow)
 {
-    if ((pWindow == nullptr) || (pWindow->m_pDisplay == nullptr))
+    if ((pWindow == nullptr) || (pWindow->pDisplay == nullptr))
     {
         return false;
     }
 
-    pWindow->m_input.vsyncTogglePressed = false;
+    pWindow->input.vsyncTogglePressed = false;
 
-    while (wl_display_prepare_read(pWindow->m_pDisplay) != 0)
+    while (wl_display_prepare_read(pWindow->pDisplay) != 0)
     {
-        if (wl_display_dispatch_pending(pWindow->m_pDisplay) < 0)
+        if (wl_display_dispatch_pending(pWindow->pDisplay) < 0)
         {
-            pWindow->m_shouldClose = true;
+            pWindow->shouldClose = true;
             return false;
         }
     }
 
-    if ((wl_display_flush(pWindow->m_pDisplay) < 0) && (errno != EAGAIN))
+    if ((wl_display_flush(pWindow->pDisplay) < 0) && (errno != EAGAIN))
     {
-        wl_display_cancel_read(pWindow->m_pDisplay);
-        pWindow->m_shouldClose = true;
+        wl_display_cancel_read(pWindow->pDisplay);
+        pWindow->shouldClose = true;
         return false;
     }
 
     pollfd descriptor{};
-    descriptor.fd = wl_display_get_fd(pWindow->m_pDisplay);
+    descriptor.fd = wl_display_get_fd(pWindow->pDisplay);
     descriptor.events = POLLIN;
 
     const i32 pollResult = poll(&descriptor, 1u, 0);
     if ((pollResult > 0) && ((descriptor.revents & POLLIN) != 0))
     {
-        if (wl_display_read_events(pWindow->m_pDisplay) < 0)
+        if (wl_display_read_events(pWindow->pDisplay) < 0)
         {
-            pWindow->m_shouldClose = true;
+            pWindow->shouldClose = true;
             return false;
         }
     }
     else
     {
-        wl_display_cancel_read(pWindow->m_pDisplay);
+        wl_display_cancel_read(pWindow->pDisplay);
     }
 
-    if (wl_display_dispatch_pending(pWindow->m_pDisplay) < 0)
+    if (wl_display_dispatch_pending(pWindow->pDisplay) < 0)
     {
-        pWindow->m_shouldClose = true;
+        pWindow->shouldClose = true;
         return false;
     }
 
-    return !pWindow->m_shouldClose;
+    return !pWindow->shouldClose;
 }
 
 PlatformNativeWindow platformGetNativeWindow(const PlatformWindow *pWindow)
@@ -720,10 +720,10 @@ PlatformNativeWindow platformGetNativeWindow(const PlatformWindow *pWindow)
     }
 
     PlatformNativeWindow native{};
-    native.pDisplay = pWindow->m_pDisplay;
-    native.pWaylandSurface = pWindow->m_pSurface;
-    native.width = pWindow->m_width;
-    native.height = pWindow->m_height;
+    native.pDisplay = pWindow->pDisplay;
+    native.pWaylandSurface = pWindow->pSurface;
+    native.width = pWindow->width;
+    native.height = pWindow->height;
     return native;
 }
 
@@ -734,8 +734,8 @@ bool platformConsumeResizeFlag(PlatformWindow *pWindow)
         return false;
     }
 
-    const bool resized = pWindow->m_wasResized;
-    pWindow->m_wasResized = false;
+    const bool resized = pWindow->wasResized;
+    pWindow->wasResized = false;
     return resized;
 }
 
@@ -746,7 +746,7 @@ PlatformInputState platformGetInputState(const PlatformWindow *pWindow)
         return PlatformInputState{};
     }
 
-    return pWindow->m_input;
+    return pWindow->input;
 }
 
 void *platformMemoryAlloc(u64 sizeBytes)
