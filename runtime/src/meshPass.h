@@ -12,6 +12,7 @@ constexpr u32 MeshPassFrameSlots = 2u;
 constexpr u32 MeshPassMaxMeshes = 8u;
 constexpr u32 MeshPassMaxInstances = 8u;
 constexpr u32 MeshPassMaxVisibleClusters = 1u << 20u;
+constexpr u32 MeshPassTimestampCount = 3u; // After culling, the visibility buffer and shading.
 
 struct MeshPassInstance
 {
@@ -28,6 +29,8 @@ struct MeshPassDrawDesc
     u32 instanceCount;
     u32 frameSlot;
     u32 shadingMode; // GpuShadingMode*
+    f32 lodErrorPixels; // Largest LOD error to accept on screen; 0 draws the source triangles.
+    u32 firstTimestamp; // MeshPassTimestampCount timestamps of the frame slot are written from here on.
 };
 
 struct MeshPassShaders
@@ -49,13 +52,21 @@ struct MeshPassMesh
 {
     GfxGpuHeap geometryHeap;
     u64 meshDataAddress;
-    u32 meshletCount;
+    u32 meshletCount; // Of all LODs.
+    u32 sourceTriangleCount;
+    u32 lodLevelCount;
     glm::vec3 boundsCenter;
     f32 boundsRadius;
 };
 
+struct MeshPassCounters
+{
+    u32 clusterCount;
+    u32 triangleCount;
+};
+
 // GPU-driven rendering through a visibility buffer:
-//   1. Culling appends the visible clusters to a list and builds the indirect draw arguments.
+//   1. Culling selects the LOD, appends the visible clusters to a list and builds the indirect draw arguments.
 //   2. One indirect mesh draw writes cluster and triangle ids plus depth.
 //   3. A compute pass shades every pixel from those ids.
 struct MeshPass
@@ -90,5 +101,5 @@ void meshPassDestroy(MeshPass *pPass);
 // Records all passes and returns the shaded linear color target, ready to be blitted. Call at most once per frame.
 [[nodiscard]] const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands,
                                                   const MeshPassDrawDesc *pDesc);
-// Clusters that survived culling in the last frame of the slot. The GPU must have finished that frame.
-[[nodiscard]] u32 meshPassReadVisibleClusterCount(const MeshPass *pPass, u32 frameSlot);
+// What the last frame of the slot has drawn. The GPU must have finished that frame.
+[[nodiscard]] MeshPassCounters meshPassReadCounters(const MeshPass *pPass, u32 frameSlot);

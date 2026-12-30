@@ -33,6 +33,8 @@ struct PlatformInputState
     bool vsyncTogglePressed;
     bool cameraResetPressed;
     bool shadingModePressed;
+    bool debugTextTogglePressed;
+    bool debugUiTogglePressed;
 };
 
 enum class PlatformResult : u32

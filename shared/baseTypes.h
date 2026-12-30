@@ -48,7 +48,7 @@ constexpr u32 AssetMagicShdr = 0x52444853u; // 'SHDR'
 constexpr u32 AssetMagicMesh = 0x4853454Du; // 'MESH'
 
 constexpr u32 AssetFormatVersionShdr = 2u;
-constexpr u32 AssetFormatVersionMesh = 2u;
+constexpr u32 AssetFormatVersionMesh = 3u;
 
 constexpr u32 AssetDiskAlignmentBytes = 4096u;
 constexpr u32 AssetGpuAlignmentBytes = 16u;
@@ -95,7 +95,7 @@ struct alignas(16) AssetShaderHeader
 static_assert(sizeof(AssetShaderHeader) == 128u, "AssetShaderHeader must be 128 bytes.");
 
 // Section offsets are relative to the start of the file and aligned to AssetGpuAlignmentBytes. The payload is
-// contiguous, so it can be uploaded with a single copy.
+// contiguous, so it can be uploaded with a single copy. The meshlets of all LODs share one vertex array.
 struct alignas(16) AssetMeshHeader
 {
     AssetBlobHeader blob;
@@ -103,15 +103,21 @@ struct alignas(16) AssetMeshHeader
     u64 meshletVerticesOffsetBytes;
     u64 meshletTrianglesOffsetBytes;
     u64 meshletsOffsetBytes;
+    u64 clusterLodsOffsetBytes; // One GpuClusterLod per meshlet.
+    u64 lodGroupsOffsetBytes;
     u32 vertexCount;
     u32 meshletVertexCount;
     u32 meshletTriangleCount;
     u32 meshletCount;
     float boundsCenter[3];
     float boundsRadius;
+    u32 lodGroupCount;
+    u32 lodLevelCount;
+    u32 sourceTriangleCount; // Triangles of the finest LOD.
+    u32 reserved;
 };
 
-static_assert(sizeof(AssetMeshHeader) == 96u, "AssetMeshHeader must be 96 bytes.");
+static_assert(sizeof(AssetMeshHeader) == 128u, "AssetMeshHeader must be 128 bytes.");
 
 inline bool assetValidateBlobHeader(const AssetBlobHeader *pHeader, u32 expectedMagic, u32 expectedVersion,
                                     u32 expectedHeaderSize, u64 totalFileBytes)

@@ -107,6 +107,10 @@ target_link_libraries(meshcook PRIVATE
     meshoptimizer
     lucid_fast_obj
 )
+# clusterlod.h is a header-only library that ships with meshoptimizer's demo.
+target_include_directories(meshcook SYSTEM PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/kitchen/meshoptimizer/demo"
+)
 target_compile_options(meshcook PRIVATE -Wall -Wextra)
 
 # Phase 2 targets slot in here:

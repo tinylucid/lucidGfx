@@ -1,3 +1,4 @@
+#include "runtime/src/debugUi.h"
 #include "runtime/src/gfx.h"
 #include "runtime/src/meshPass.h"
 #include "runtime/src/orbitCamera.h"
@@ -21,14 +22,18 @@ static constexpr u32 FramesInFlight = 2u;
 static constexpr u64 NanosPerSecond = 1000000000ull;
 static constexpr u64 MailboxTargetFps = 144ull;
 static constexpr u64 TargetFrameNs = NanosPerSecond / MailboxTargetFps;
+static constexpr f64 GpuTimeSmoothing = 0.05; // Weight of the newest frame in the displayed GPU times.
 static constexpr u64 MinimizedSleepNs = 16000000ull;
 static constexpr u64 ShaderArenaSizeBytes = 1024ull * 1024ull;
 static constexpr u32 MaxPathBytes = 1024u;
 static constexpr const char *DefaultMeshPaths[] = { "cooked/nymph.meshbin" };
 static constexpr f32 VerticalFovRadians = 0.7f;
 static constexpr f64 TurntableRadiansPerSecond = 0.4;
+static constexpr f32 DefaultLodErrorPixels = 1.0f;
 
 static_assert(FramesInFlight <= MeshPassFrameSlots, "MeshPassFrameSlots must cover FramesInFlight.");
+static_assert(FramesInFlight <= GfxTimestampSlots, "GfxTimestampSlots must cover FramesInFlight.");
+static_assert(FramesInFlight <= DebugUiFrameSlots, "DebugUiFrameSlots must cover FramesInFlight.");
 static_assert(MeshPassMaxMeshes <= MeshPassMaxInstances, "Every mesh must fit as an instance.");
 
 #if defined(LUCID_DEBUG)
@@ -59,6 +64,35 @@ static constexpr FramePaceInfo FramePaceLut[static_cast<u32>(FramePaceMode::Coun
     { "UNCAPPED", GfxPresentMode::Immediate }
 };
 
+static constexpr const char *PresentModeNames[] =
+{
+    FramePaceLut[0].pLabel, FramePaceLut[1].pLabel, FramePaceLut[2].pLabel
+};
+static_assert(ARRAY_COUNT(PresentModeNames) == static_cast<u32>(FramePaceMode::Count), "Missing present mode.");
+
+// Consecutive GPU timestamps of a frame. Each one marks the end of the pass it is named after.
+enum class FrameTimestamp : u32
+{
+    Begin = 0u,
+    ClusterCull = 1u,
+    Visibility = 2u,
+    VisibilityShade = 3u,
+    Blit = 4u,
+    DebugUi = 5u,
+    Count = 6u
+};
+
+static constexpr u32 FrameTimestampCount = static_cast<u32>(FrameTimestamp::Count);
+static constexpr u32 FramePassCount = FrameTimestampCount - 1u;
+static constexpr const char *FramePassNames[FramePassCount] =
+{
+    "clusterCull", "visibility", "visibilityShade", "blitToBackbuffer", "debugUi"
+};
+
+static_assert(FrameTimestampCount <= GfxTimestampsPerSlot, "Too many timestamps per frame.");
+static_assert((static_cast<u32>(FrameTimestamp::ClusterCull) + MeshPassTimestampCount) ==
+              static_cast<u32>(FrameTimestamp::Blit), "The mesh pass writes the timestamps before the blit.");
+
 static constexpr const char *ShaderDirs[] =
 {
     "cooked/shaders/"
@@ -74,7 +108,8 @@ enum class ShaderSet : u32
     Triangle = 0u,
     MeshPass = 1u,
     DebugText = 2u,
-    Count = 3u
+    DebugUi = 3u,
+    Count = 4u
 };
 
 // Shaders that are created and reloaded together.
@@ -90,7 +125,8 @@ static constexpr ShaderSetInfo ShaderSetLut[static_cast<u32>(ShaderSet::Count)] 
     { "triangle", { "triangle.vert.shdr", "triangle.frag.shdr" }, 2u },
     { "meshPass", { "clusterCull.comp.shdr", "visibility.mesh.shdr", "visibility.frag.shdr",
                     "visibilityShade.comp.shdr" }, 4u },
-    { "debugText", { "debugText.vert.shdr", "debugText.frag.shdr" }, 2u }
+    { "debugText", { "debugText.vert.shdr", "debugText.frag.shdr" }, 2u },
+    { "debugUi", { "debugUi.vert.shdr", "debugUi.frag.shdr" }, 2u }
 };
 
 // Stages in the file order of the shader set.
@@ -113,19 +149,20 @@ struct ShaderArena
     u64 usedBytes;
 };
 
-#if defined(LUCID_DEBUG)
 struct FrameStats
 {
     u64 lastFrameStartNs;
     u64 frameIntervalNs;
     u64 cpuWorkNs;
     u64 gpuFrameNs;
-    u32 visibleClusterCount;
+    f64 smoothedPassTimesNs[FramePassCount];
+    MeshPassCounters counters;
     u64 fpsWindowStartNs;
     u64 fpsFrameCount;
     u64 fps;
 };
 
+#if defined(LUCID_DEBUG)
 struct ShaderReloadState
 {
     u64 lastChangeNs;
@@ -155,12 +192,17 @@ struct App
     MeshPassInstance meshInstances[MeshPassMaxInstances]{};
     f64 turntableAngle = 0.0;
     u32 shadingMode = GpuShadingModeLit;
+    f32 lodErrorPixels = DefaultLodErrorPixels;
     u64 lastSceneUpdateNs = 0u;
+
+    DebugUi debugUi{};
+    FrameStats stats{};
+    bool hasDebugUi = false;
 
 #if defined(LUCID_DEBUG)
     DebugOverlay debugOverlay{};
-    FrameStats stats{};
     bool hasDebugOverlay = false;
+    bool isDebugOverlayVisible = false;
     PlatformDirWatch shaderWatch{};
     ShaderReloadState shaderReload{};
 #endif
@@ -171,11 +213,17 @@ static bool createPsos(App *pApp, const MeshList &meshList);
 static bool createShaderArena(ShaderArena *pOutArena);
 static GfxPso *createTrianglePso(GfxDevice *pDevice, ShaderArena *pArena);
 static bool createMeshPass(App *pApp, const MeshList &meshList, ShaderArena *pArena);
+static bool createDebugUi(App *pApp, ShaderArena *pArena);
 static bool loadShaders(ShaderSet shaderSet, ShaderArena *pArena, LoadedShaders *pOutShaders);
 static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders);
 static bool loadShaderStage(const char *pFileName, ShaderArena *pArena, GfxShaderStage *pOutStage);
 static void destroyApp(App *pApp);
+static void beginFrameStats(FrameStats *pStats);
+static void readGpuStats(App *pApp, u32 slotIndex);
+static void updateDebugUi(App *pApp);
+static DebugUiStats buildDebugUiStats(const App &app, DebugUiPassTime *pPassTimes);
 static void updatePaceMode(App *pApp);
+static void setPaceMode(App *pApp, FramePaceMode mode);
 static void updateScene(App *pApp);
 static f32 layoutMeshes(App *pApp, f32 aspect);
 static GfxResult renderFrame(App *pApp, bool *pOutPresented);
@@ -183,6 +231,7 @@ static bool resizeMeshPass(App *pApp, GfxCommandBuffer *pCommands, glm::uvec2 ex
 static void waitForSubmittedFrames(const App *pApp);
 static void renderMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, const GfxRenderView *pBackbuffer);
 static void paceFrame(App *pApp, bool wasPresented);
+static void endFrameStats(FrameStats *pStats, bool wasPresented);
 
 #if defined(LUCID_DEBUG)
 static bool createDebugOverlay(App *pApp, ShaderArena *pArena);
@@ -192,9 +241,9 @@ static void reloadShaderSet(App *pApp, ShaderSet shaderSet, ShaderArena *pArena)
 static bool reloadTrianglePso(App *pApp, ShaderArena *pArena);
 static bool reloadMeshPass(App *pApp, ShaderArena *pArena);
 static bool reloadDebugOverlay(App *pApp, ShaderArena *pArena);
-static void beginFrameStats(FrameStats *pStats);
+static bool reloadDebugUi(App *pApp, ShaderArena *pArena);
+static void updateDebugOverlay(App *pApp);
 static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent);
-static void endFrameStats(FrameStats *pStats, bool wasPresented);
 #endif
 
 static bool createApp(App *pApp, const MeshList &meshList)
@@ -257,10 +306,8 @@ static bool createApp(App *pApp, const MeshList &meshList)
 
     pApp->nextFrameNs = platformGetTimeNs();
     pApp->lastSceneUpdateNs = pApp->nextFrameNs;
-#if defined(LUCID_DEBUG)
     pApp->stats.lastFrameStartNs = pApp->nextFrameNs;
     pApp->stats.fpsWindowStartNs = pApp->nextFrameNs;
-#endif
     return true;
 }
 
@@ -277,6 +324,11 @@ static bool createPsos(App *pApp, const MeshList &meshList)
     if (!pApp->hasMesh)
     {
         platformLogInfo("No mesh loaded; drawing the test triangle. Pass .meshbin paths as arguments.");
+    }
+    pApp->hasDebugUi = createDebugUi(pApp, &arena);
+    if (!pApp->hasDebugUi)
+    {
+        platformLogError("Debug UI disabled (failed to load/create debugUi shaders).");
     }
 #if defined(LUCID_DEBUG)
     if (pApp->pTrianglePso != nullptr)
@@ -360,6 +412,13 @@ static bool createMeshPass(App *pApp, const MeshList &meshList, ShaderArena *pAr
     return true;
 }
 
+static bool createDebugUi(App *pApp, ShaderArena *pArena)
+{
+    LoadedShaders shaders{};
+    return loadShaders(ShaderSet::DebugUi, pArena, &shaders) &&
+           debugUiCreate(pApp->pDevice, &shaders.stages[0], &shaders.stages[1], SwapchainFormat, &pApp->debugUi);
+}
+
 static bool loadShaders(ShaderSet shaderSet, ShaderArena *pArena, LoadedShaders *pOutShaders)
 {
     const ShaderSetInfo &info = ShaderSetLut[static_cast<u32>(shaderSet)];
@@ -424,23 +483,130 @@ static void destroyApp(App *pApp)
     debugOverlayDestroy(&pApp->debugOverlay);
     platformDestroyDirWatch(&pApp->shaderWatch);
 #endif
+    debugUiDestroy(&pApp->debugUi);
     meshPassDestroy(&pApp->meshPass);
     gfxDestroyPso(pApp->pTrianglePso);
     gfxDestroyDevice(pApp->pDevice);
     platformDestroyWindow(&pApp->window);
 }
 
-static void updatePaceMode(App *pApp)
+static void beginFrameStats(FrameStats *pStats)
 {
-    if (!platformGetInputState(&pApp->window).vsyncTogglePressed)
+    const u64 nowNs = platformGetTimeNs();
+    pStats->frameIntervalNs = nowNs - pStats->lastFrameStartNs;
+    pStats->lastFrameStartNs = nowNs;
+}
+
+// The GPU must have finished the last frame of the slot.
+static void readGpuStats(App *pApp, u32 slotIndex)
+{
+    FrameStats *pStats = &pApp->stats;
+    pStats->counters = meshPassReadCounters(&pApp->meshPass, slotIndex);
+
+    u64 timesNs[FrameTimestampCount];
+    if (gfxReadTimestampsNs(pApp->pDevice, slotIndex, FrameTimestampCount, timesNs))
     {
-        return;
+        const bool isFirstFrame = pStats->gpuFrameNs == 0u;
+        pStats->gpuFrameNs = timesNs[FrameTimestampCount - 1u];
+        for (u32 i = 0u; i < FramePassCount; i += 1u)
+        {
+            const f64 passTimeNs = static_cast<f64>(timesNs[i + 1u]) - static_cast<f64>(timesNs[i]);
+            pStats->smoothedPassTimesNs[i] = isFirstFrame
+                ? passTimeNs
+                : glm::mix(pStats->smoothedPassTimesNs[i], passTimeNs, GpuTimeSmoothing);
+        }
+    }
+    gfxResetTimestamps(pApp->pDevice, slotIndex);
+}
+
+// Runs before the rest of the frame update, so that changed settings and pointer capture apply immediately.
+static void updateDebugUi(App *pApp)
+{
+    const PlatformInputState input = platformGetInputState(&pApp->window);
+    if (input.debugUiTogglePressed && pApp->hasDebugUi)
+    {
+        pApp->debugUi.isVisible = !pApp->debugUi.isVisible;
     }
 
-    const u32 nextIndex = (static_cast<u32>(pApp->paceMode) + 1u) % static_cast<u32>(FramePaceMode::Count);
-    if (gfxSetPresentMode(pApp->pDevice, FramePaceLut[nextIndex].presentMode) == GfxResult::Success)
+    DebugUiInput uiInput{};
+    uiInput.screenExtent = platformGetNativeWindow(&pApp->window).extent;
+    uiInput.pointerPos = input.pointerPos;
+    uiInput.scrollDelta = input.scrollDelta;
+    uiInput.deltaSeconds = static_cast<f32>(pApp->stats.frameIntervalNs) / static_cast<f32>(NanosPerSecond);
+    uiInput.pointerInside = input.pointerInside;
+    uiInput.leftButtonDown = input.leftButtonDown;
+    uiInput.middleButtonDown = input.middleButtonDown;
+    uiInput.rightButtonDown = input.rightButtonDown;
+    debugUiBeginFrame(&pApp->debugUi, &uiInput);
+
+    DebugUiPassTime passTimes[FramePassCount];
+    const DebugUiStats stats = buildDebugUiStats(*pApp, passTimes);
+    DebugUiSettings settings{};
+    settings.shadingMode = pApp->shadingMode;
+    settings.lodErrorPixels = pApp->lodErrorPixels;
+    settings.presentMode = static_cast<u32>(pApp->paceMode);
+    settings.isTurntableEnabled = !pApp->camera.isUserControlled;
+    debugUiBuild(&pApp->debugUi, &stats, &settings);
+
+    pApp->shadingMode = settings.shadingMode;
+    pApp->lodErrorPixels = settings.lodErrorPixels;
+    pApp->camera.isUserControlled = !settings.isTurntableEnabled;
+    if (settings.isCameraResetRequested)
     {
-        pApp->paceMode = static_cast<FramePaceMode>(nextIndex);
+        pApp->camera = OrbitCamera{};
+    }
+    if (settings.presentMode != static_cast<u32>(pApp->paceMode))
+    {
+        setPaceMode(pApp, static_cast<FramePaceMode>(settings.presentMode));
+    }
+}
+
+// pPassTimes needs room for FramePassCount elements and must outlive the result.
+static DebugUiStats buildDebugUiStats(const App &app, DebugUiPassTime *pPassTimes)
+{
+    DebugUiStats stats{};
+    stats.pGpuName = gfxGetDeviceCaps(app.pDevice)->deviceName;
+    stats.screenExtent = platformGetNativeWindow(&app.window).extent;
+    stats.fps = app.stats.fps;
+    stats.frameIntervalNs = app.stats.frameIntervalNs;
+    stats.cpuWorkNs = app.stats.cpuWorkNs;
+    stats.gpuBudgetNs = TargetFrameNs;
+    for (u32 i = 0u; i < FramePassCount; i += 1u)
+    {
+        pPassTimes[i].pName = FramePassNames[i];
+        pPassTimes[i].gpuTimeNs = static_cast<u64>(app.stats.smoothedPassTimesNs[i]);
+        stats.gpuFrameNs += pPassTimes[i].gpuTimeNs;
+    }
+    stats.pPassTimes = pPassTimes;
+    stats.passCount = FramePassCount;
+    stats.visibleClusterCount = app.stats.counters.clusterCount;
+    stats.renderedTriangleCount = app.stats.counters.triangleCount;
+    for (u32 i = 0u; i < app.meshPass.meshCount; i += 1u)
+    {
+        const MeshPassMesh &mesh = app.meshPass.meshes[i];
+        stats.totalClusterCount += mesh.meshletCount;
+        stats.sourceTriangleCount += mesh.sourceTriangleCount;
+        stats.lodLevelCount = glm::max(stats.lodLevelCount, mesh.lodLevelCount);
+    }
+    stats.ppPresentModeNames = PresentModeNames;
+    stats.presentModeCount = ARRAY_COUNT(PresentModeNames);
+    return stats;
+}
+
+static void updatePaceMode(App *pApp)
+{
+    if (platformGetInputState(&pApp->window).vsyncTogglePressed)
+    {
+        const u32 nextIndex = (static_cast<u32>(pApp->paceMode) + 1u) % static_cast<u32>(FramePaceMode::Count);
+        setPaceMode(pApp, static_cast<FramePaceMode>(nextIndex));
+    }
+}
+
+static void setPaceMode(App *pApp, FramePaceMode mode)
+{
+    if (gfxSetPresentMode(pApp->pDevice, FramePaceLut[static_cast<u32>(mode)].presentMode) == GfxResult::Success)
+    {
+        pApp->paceMode = mode;
     }
 }
 
@@ -470,9 +636,12 @@ static void updateScene(App *pApp)
     const PlatformInputState input = platformGetInputState(&pApp->window);
     OrbitCameraInput cameraInput{};
     cameraInput.pointerPos = input.pointerPos;
-    cameraInput.scrollDelta = input.scrollDelta;
-    cameraInput.rotateHeld = input.leftButtonDown;
-    cameraInput.panHeld = input.rightButtonDown || input.middleButtonDown;
+    if (!pApp->debugUi.wantsPointer)
+    {
+        cameraInput.scrollDelta = input.scrollDelta;
+        cameraInput.rotateHeld = input.leftButtonDown;
+        cameraInput.panHeld = input.rightButtonDown || input.middleButtonDown;
+    }
     cameraInput.resetPressed = input.cameraResetPressed;
     orbitCameraUpdate(&pApp->camera, pApp->cameraLens, cameraInput);
 
@@ -532,15 +701,7 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
         waitPoint.pSemaphore = pApp->pFrameTimeline;
         waitPoint.value = pApp->submittedFrameCount - (FramesInFlight - 1u);
         gfxWaitTimeline(waitPoint);
-
-#if defined(LUCID_DEBUG)
-        const u64 gpuFrameNs = gfxReadGpuTimeNs(pApp->pDevice, slotIndex);
-        if (gpuFrameNs > 0u)
-        {
-            pApp->stats.gpuFrameNs = gpuFrameNs;
-        }
-        pApp->stats.visibleClusterCount = meshPassReadVisibleClusterCount(&pApp->meshPass, slotIndex);
-#endif
+        readGpuStats(pApp, slotIndex);
     }
 
     gfxResetCommandPool(pApp->pCommandPools[slotIndex]);
@@ -568,15 +729,22 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
         return GfxResult::OutOfMemory;
     }
 
-#if defined(LUCID_DEBUG)
     const u64 cpuWorkStartNs = platformGetTimeNs();
-    gfxBeginGpuTimer(pCommands, slotIndex);
-#endif
+    gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::Begin));
 
     if (pApp->hasMesh)
     {
         renderMeshes(pApp, pCommands, slotIndex, frame.pRenderView);
     }
+    else
+    {
+        // Passes that do not run take no time.
+        for (u32 i = 0u; i < MeshPassTimestampCount; i += 1u)
+        {
+            gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::ClusterCull) + i);
+        }
+    }
+    gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::Blit));
 
     GfxColorAttachment colorAttachment{};
     colorAttachment.pRenderView = frame.pRenderView;
@@ -597,11 +765,11 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
 #if defined(LUCID_DEBUG)
     drawDebugOverlay(pApp, pCommands, slotIndex, frame.extent);
 #endif
+    gfxBeginLabel(pCommands, "debugUi");
+    debugUiDraw(&pApp->debugUi, pCommands, slotIndex);
+    gfxEndLabel(pCommands);
     gfxEndRendering(pCommands);
-
-#if defined(LUCID_DEBUG)
-    gfxEndGpuTimer(pCommands, slotIndex);
-#endif
+    gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::DebugUi));
     gfxEndCommands(pCommands);
 
     GfxSubmitDesc submitDesc{};
@@ -617,9 +785,7 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
     }
     pApp->submittedFrameCount += 1u;
 
-#if defined(LUCID_DEBUG)
     pApp->stats.cpuWorkNs = platformGetTimeNs() - cpuWorkStartNs;
-#endif
     return GfxResult::Success;
 }
 
@@ -653,6 +819,8 @@ static void renderMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, 
     drawDesc.instanceCount = pApp->meshPass.meshCount;
     drawDesc.frameSlot = slotIndex;
     drawDesc.shadingMode = pApp->shadingMode;
+    drawDesc.lodErrorPixels = pApp->lodErrorPixels;
+    drawDesc.firstTimestamp = static_cast<u32>(FrameTimestamp::ClusterCull);
 
     const GfxRenderView *pColor = meshPassRender(&pApp->meshPass, pCommands, &drawDesc);
     gfxBeginLabel(pCommands, "blitToBackbuffer");
@@ -679,6 +847,23 @@ static void paceFrame(App *pApp, bool wasPresented)
 
     // Restart the cadence from now whenever the frame was not paced by the deadline above.
     pApp->nextFrameNs = platformGetTimeNs();
+}
+
+static void endFrameStats(FrameStats *pStats, bool wasPresented)
+{
+    if (wasPresented)
+    {
+        pStats->fpsFrameCount += 1u;
+    }
+
+    const u64 nowNs = platformGetTimeNs();
+    const u64 elapsedNs = nowNs - pStats->fpsWindowStartNs;
+    if (elapsedNs >= NanosPerSecond)
+    {
+        pStats->fps = (pStats->fpsFrameCount * NanosPerSecond) / elapsedNs;
+        pStats->fpsWindowStartNs = nowNs;
+        pStats->fpsFrameCount = 0u;
+    }
 }
 
 #if defined(LUCID_DEBUG)
@@ -760,6 +945,9 @@ static void reloadShaderSet(App *pApp, ShaderSet shaderSet, ShaderArena *pArena)
         case ShaderSet::DebugText:
             isReloaded = reloadDebugOverlay(pApp, pArena);
             break;
+        case ShaderSet::DebugUi:
+            isReloaded = reloadDebugUi(pApp, pArena);
+            break;
         case ShaderSet::Count:
             return;
     }
@@ -816,16 +1004,30 @@ static bool reloadDebugOverlay(App *pApp, ShaderArena *pArena)
            debugOverlaySetShaders(&pApp->debugOverlay, &shaders.stages[0], &shaders.stages[1], SwapchainFormat);
 }
 
-static void beginFrameStats(FrameStats *pStats)
+static bool reloadDebugUi(App *pApp, ShaderArena *pArena)
 {
-    const u64 nowNs = platformGetTimeNs();
-    pStats->frameIntervalNs = nowNs - pStats->lastFrameStartNs;
-    pStats->lastFrameStartNs = nowNs;
+    if (!pApp->hasDebugUi)
+    {
+        pApp->hasDebugUi = createDebugUi(pApp, pArena);
+        return pApp->hasDebugUi;
+    }
+
+    LoadedShaders shaders{};
+    return loadShaders(ShaderSet::DebugUi, pArena, &shaders) &&
+           debugUiSetShaders(&pApp->debugUi, &shaders.stages[0], &shaders.stages[1], SwapchainFormat);
+}
+
+static void updateDebugOverlay(App *pApp)
+{
+    if (platformGetInputState(&pApp->window).debugTextTogglePressed)
+    {
+        pApp->isDebugOverlayVisible = !pApp->isDebugOverlayVisible;
+    }
 }
 
 static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent)
 {
-    if (!pApp->hasDebugOverlay)
+    if (!pApp->hasDebugOverlay || !pApp->isDebugOverlayVisible)
     {
         return;
     }
@@ -837,7 +1039,7 @@ static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotInd
     metrics.cpuWorkNs = pApp->stats.cpuWorkNs;
     metrics.gpuFrameNs = pApp->stats.gpuFrameNs;
     metrics.frameIndex = pApp->submittedFrameCount;
-    metrics.visibleClusterCount = pApp->stats.visibleClusterCount;
+    metrics.visibleClusterCount = pApp->stats.counters.clusterCount;
     for (u32 i = 0u; i < pApp->meshPass.meshCount; i += 1u)
     {
         metrics.totalClusterCount += pApp->meshPass.meshes[i].meshletCount;
@@ -851,23 +1053,6 @@ static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotInd
     gfxBeginLabel(pCommands, "debugText");
     debugOverlayDraw(&pApp->debugOverlay, pCommands);
     gfxEndLabel(pCommands);
-}
-
-static void endFrameStats(FrameStats *pStats, bool wasPresented)
-{
-    if (wasPresented)
-    {
-        pStats->fpsFrameCount += 1u;
-    }
-
-    const u64 nowNs = platformGetTimeNs();
-    const u64 elapsedNs = nowNs - pStats->fpsWindowStartNs;
-    if (elapsedNs >= NanosPerSecond)
-    {
-        pStats->fps = (pStats->fpsFrameCount * NanosPerSecond) / elapsedNs;
-        pStats->fpsWindowStartNs = nowNs;
-        pStats->fpsFrameCount = 0u;
-    }
 }
 #endif
 
@@ -890,10 +1075,12 @@ int main(int argc, char **ppArgv)
     GfxResult result = GfxResult::Success;
     while (platformPumpEvents(&app.window))
     {
-#if defined(LUCID_DEBUG)
         beginFrameStats(&app.stats);
+#if defined(LUCID_DEBUG)
         updateShaderReload(&app);
+        updateDebugOverlay(&app);
 #endif
+        updateDebugUi(&app);
         updatePaceMode(&app);
         updateScene(&app);
 
@@ -906,9 +1093,7 @@ int main(int argc, char **ppArgv)
         }
 
         paceFrame(&app, wasPresented);
-#if defined(LUCID_DEBUG)
         endFrameStats(&app.stats, wasPresented);
-#endif
     }
 
     destroyApp(&app);

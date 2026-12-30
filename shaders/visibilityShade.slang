@@ -41,6 +41,12 @@ static RelativeVertex loadRelativeVertex(GpuMeshData mesh, GpuMeshlet meshlet, f
     return result;
 }
 
+static float3 getLodLevelColor(GpuMeshData mesh, uint meshletIndex)
+{
+    GpuLodGroup group = mesh.lodGroupsBda[mesh.clusterLodsBda[meshletIndex].groupIndex];
+    return unpackUnorm4x8ToFloat(GpuLodLevelColors[group.lodLevel % GpuLodLevelColorCount]).rgb;
+}
+
 static float3 shadeCluster(GpuMeshPassParams *pParams, uint2 pixel, uint2 visibility)
 {
     GpuVisibleCluster cluster = pParams->visibleClustersBda[visibility.x];
@@ -75,7 +81,8 @@ static float3 shadeCluster(GpuMeshPassParams *pParams, uint2 pixel, uint2 visibi
     }
 
     const float3 lightDirection = normalize(float3(0.4f, 0.6f, 0.7f));
-    float3 albedo = lerp(float3(0.5f), hashColor(cluster.localClusterIndex), 0.6f);
+    float3 albedo = (pParams->shadingMode == GpuShadingModeLodLevel) ? getLodLevelColor(mesh, cluster.localClusterIndex)
+                                                                      : float3(0.5f);
     return albedo * (0.08f + (0.92f * saturate(dot(normal, lightDirection))));
 }
 

@@ -18,7 +18,7 @@
 
   * `/kitchen`: Offline asset pipeline inspired by [jlaumon/AssetCooker](https://github.com/jlaumon/AssetCooker) (dependency-tracked rules, headless CLI workers, and an ImGui dashboard added in Phase 2).
 
-  * `/runtime`: Links only against Vulkan + WSI. Zero asset parsers, zero `libslang`, zero `meshoptimizer`. Reads cooked binary blobs directly.
+  * `/runtime`: Links only against Vulkan + WSI, plus Dear ImGui for the debug UI. Zero asset parsers, zero `libslang`, zero `meshoptimizer`. Reads cooked binary blobs directly.
 
 ```
 /shared     -> baseTypes.h, gpuAbi.h (C++/Slang shared structs)
@@ -38,7 +38,7 @@
 
 * \[ \] Build `shadercook`: invokes `slangc` with `-depfile` and `-reflection-json`, strips JSON into a tiny binary header (stage, entry point, `[numthreads]`, push size), and prepends it to the SPIR-V bytecode (`.shdr`).
 
-* \[x\] Build `meshcook`: reads `.obj` (`fast_obj`), builds meshlets via `meshoptimizer` (64 vertices / 124 triangles), and writes a flat, 16-byte aligned `.meshbin` (meshlet headers, bounds, vertices, meshlet vertex indices, and triangles packed as one `u32` each to avoid 8-bit storage). Smooth normals are generated when the source has none.
+* \[x\] Build `meshcook`: reads `.obj` (`fast_obj`), builds the meshlets of every LOD via `meshoptimizer` (64 vertices / 124 triangles), and writes a flat, 16-byte aligned `.meshbin` (meshlet headers, bounds, LOD groups, vertices, meshlet vertex indices, and triangles packed as one `u32` each to avoid 8-bit storage). Smooth normals are generated when the source has none.
 
 * \[x\] Add `shadercook --all`: finds every `[shader("...")]` entry point in `shaders/`, recompiles only stale outputs (depfile timestamps) in parallel, and replaces each `.shdr` via atomic temp-file `rename()`. This logic lives in the cooker, not in CMake, so the watcher and the Phase 2 dashboard can reuse it.
 
@@ -60,9 +60,15 @@
 
 * \[x\] Replace direct shading with an `RG32_UINT` Visibility Buffer (`r = visible_cluster_idx`, `g = triangle_id`). `visible_cluster_idx` indexes a per-frame `GpuVisibleCluster` list written by the culling pass, which already does frustum and normal-cone culling.
 
-* \[x\] Add a debug `8x8` compute shading pass that reads the visibility buffer and outputs meshlet ID, triangle ID, or interpolated normal colors.
+* \[x\] Add a debug `8x8` compute shading pass that reads the visibility buffer and outputs meshlet ID, triangle ID, LOD level, or interpolated normal colors.
 
-* \[ \] **Phase 1b (LOD DAG Prep):** Integrate `meshoptimizer`'s `clusterlod.h` (following the DAG structure in [nvpro-samples/vk_lod_clusters](https://github.com/nvpro-samples/vk_lod_clusters), without raytracing) into `meshcook` and verify GPU-driven LOD selection on the resident `.obj` mesh.
+* \[x\] **Phase 1b (LOD DAG Prep):** Integrate `meshoptimizer`'s `clusterlod.h` (following the DAG structure in [nvpro-samples/vk_lod_clusters](https://github.com/nvpro-samples/vk_lod_clusters), without raytracing) into `meshcook` and verify GPU-driven LOD selection on the resident `.obj` mesh.
+
+  * A group stores the bounding sphere and error of its simplified version. A cluster stores its own group and the finer group it was simplified from. It is drawn if its own group's error is above the pixel threshold and the finer group's error is not. Neighbors evaluate the same group data, so they always agree and no cracks appear.
+
+  * `clusterCull` tests every cluster of an instance. Hierarchy traversal replaces this once the cluster count makes it worthwhile.
+
+* \[x\] Add a Dear ImGui debug UI (`debugUi`): GPU time per pass, cluster and triangle counts, LOD error threshold, shading and present modes. It draws through `gfx`, not through ImGui's Vulkan backend.
 
 ## 3. Phase 2 — Two-Pass HZB, Compute Forward+, & Textures (glTF Bistro)
 

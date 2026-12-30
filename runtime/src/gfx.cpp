@@ -9,7 +9,6 @@ static constexpr u32 MaxRetiredSwapchains = 8u;
 static constexpr u32 MaxPresentContexts = 4u;
 static constexpr u32 MaxCommandBuffersPerPool = 8u;
 static constexpr u32 MaxColorAttachments = 8u;
-static constexpr u32 MaxTimestampSlots = 4u;
 static constexpr u32 MaxGpuHeaps = 64u;
 static constexpr u32 MaxTimelineSemaphores = 16u;
 static constexpr u32 MaxCommandPools = 16u;
@@ -245,7 +244,6 @@ struct GfxDevice
     GfxSwapchain swapchain{};
     glm::uvec2 requestedExtent{ 0u, 0u };
     VkQueryPool hTimestampQueryPool = VK_NULL_HANDLE;
-    bool timestampValid[MaxTimestampSlots];
 
     GfxGpuHeapOwner gpuHeapPool[MaxGpuHeaps];
     GfxTimelineSemaphore timelinePool[MaxTimelineSemaphores];
@@ -1307,6 +1305,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     features12.timelineSemaphore = VK_TRUE;
     features12.bufferDeviceAddress = VK_TRUE;
     features12.scalarBlockLayout = VK_TRUE;
+    features12.hostQueryReset = VK_TRUE;
 
     VkPhysicalDeviceFeatures2 features2{};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -1359,11 +1358,15 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
         VkQueryPoolCreateInfo queryPoolInfo{};
         queryPoolInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
         queryPoolInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        queryPoolInfo.queryCount = MaxTimestampSlots * 2u;
+        queryPoolInfo.queryCount = GfxTimestampSlots * GfxTimestampsPerSlot;
         if (vkCreateQueryPool(pDevice->hDevice, &queryPoolInfo, nullptr, &pDevice->hTimestampQueryPool) != VK_SUCCESS)
         {
             pDevice->hTimestampQueryPool = VK_NULL_HANDLE;
         }
+    }
+    for (u32 i = 0u; i < GfxTimestampSlots; i += 1u)
+    {
+        gfxResetTimestamps(pDevice, i);
     }
 
     pDevice->requestedExtent = pDesc->pNativeWindow->extent;
@@ -1980,71 +1983,54 @@ void gfxEndLabel(GfxCommandBuffer *pCommands)
     vkCmdEndDebugUtilsLabelEXT(pCommands->hCommandBuffer);
 }
 
-void gfxBeginGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex)
+void gfxResetTimestamps(GfxDevice *pDevice, u32 slotIndex)
 {
-    if ((pCommands == nullptr) || (pCommands->pDevice == nullptr) || (slotIndex >= MaxTimestampSlots))
+    if ((pDevice == nullptr) || (pDevice->hTimestampQueryPool == VK_NULL_HANDLE) || (slotIndex >= GfxTimestampSlots))
     {
         return;
     }
-
-    GfxDevice *pDevice = pCommands->pDevice;
-    if (pDevice->hTimestampQueryPool == VK_NULL_HANDLE)
-    {
-        return;
-    }
-
-    const u32 firstQuery = slotIndex * 2u;
-    vkCmdResetQueryPool(pCommands->hCommandBuffer, pDevice->hTimestampQueryPool, firstQuery, 2u);
-    vkCmdWriteTimestamp2(pCommands->hCommandBuffer, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-                         pDevice->hTimestampQueryPool, firstQuery);
+    vkResetQueryPool(pDevice->hDevice, pDevice->hTimestampQueryPool, slotIndex * GfxTimestampsPerSlot,
+                     GfxTimestampsPerSlot);
 }
 
-void gfxEndGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex)
+void gfxWriteTimestamp(GfxCommandBuffer *pCommands, u32 slotIndex, u32 timestampIndex)
 {
-    if ((pCommands == nullptr) || (pCommands->pDevice == nullptr) || (slotIndex >= MaxTimestampSlots))
+    if ((pCommands == nullptr) || (pCommands->pDevice->hTimestampQueryPool == VK_NULL_HANDLE) ||
+        (slotIndex >= GfxTimestampSlots) || (timestampIndex >= GfxTimestampsPerSlot))
     {
         return;
     }
-
-    GfxDevice *pDevice = pCommands->pDevice;
-    if (pDevice->hTimestampQueryPool == VK_NULL_HANDLE)
-    {
-        return;
-    }
-
-    const u32 endQuery = (slotIndex * 2u) + 1u;
     vkCmdWriteTimestamp2(pCommands->hCommandBuffer, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
-                         pDevice->hTimestampQueryPool, endQuery);
-    pDevice->timestampValid[slotIndex] = true;
+                         pCommands->pDevice->hTimestampQueryPool,
+                         (slotIndex * GfxTimestampsPerSlot) + timestampIndex);
 }
 
-u64 gfxReadGpuTimeNs(const GfxDevice *pDevice, u32 slotIndex)
+bool gfxReadTimestampsNs(const GfxDevice *pDevice, u32 slotIndex, u32 timestampCount, u64 *pOutTimesNs)
 {
-    if ((pDevice == nullptr) || (slotIndex >= MaxTimestampSlots) ||
-        (pDevice->hTimestampQueryPool == VK_NULL_HANDLE) || !pDevice->timestampValid[slotIndex])
+    if ((pDevice == nullptr) || (pOutTimesNs == nullptr) || (pDevice->hTimestampQueryPool == VK_NULL_HANDLE) ||
+        (slotIndex >= GfxTimestampSlots) || (timestampCount == 0u) || (timestampCount > GfxTimestampsPerSlot))
     {
-        return 0u;
+        return false;
     }
 
-    u64 results[2] = { 0u, 0u };
-    const VkResult vkResult = vkGetQueryPoolResults(
-        pDevice->hDevice,
-        pDevice->hTimestampQueryPool,
-        slotIndex * 2u,
-        2u,
-        sizeof(results),
-        results,
-        sizeof(u64),
-        VK_QUERY_RESULT_64_BIT
-    );
-
-    if ((vkResult != VK_SUCCESS) || (results[1] < results[0]))
+    u64 ticks[GfxTimestampsPerSlot];
+    const VkResult vkResult = vkGetQueryPoolResults(pDevice->hDevice, pDevice->hTimestampQueryPool,
+                                                    slotIndex * GfxTimestampsPerSlot, timestampCount,
+                                                    timestampCount * sizeof(u64), ticks, sizeof(u64),
+                                                    VK_QUERY_RESULT_64_BIT);
+    if (vkResult != VK_SUCCESS)
     {
-        return 0u;
+        return false;
     }
 
-    const f64 deltaTicks = static_cast<f64>(results[1] - results[0]);
-    return static_cast<u64>(deltaTicks * static_cast<f64>(pDevice->caps.timestampPeriodNs));
+    // Converting offsets instead of absolute times keeps full precision however long the machine has been running.
+    for (u32 i = 0u; i < timestampCount; i += 1u)
+    {
+        const u64 elapsedTicks = (ticks[i] > ticks[0]) ? (ticks[i] - ticks[0]) : 0u;
+        pOutTimesNs[i] = static_cast<u64>(static_cast<f64>(elapsedTicks) *
+                                          static_cast<f64>(pDevice->caps.timestampPeriodNs));
+    }
+    return true;
 }
 
 GfxResult gfxSetPresentMode(GfxDevice *pDevice, GfxPresentMode mode)

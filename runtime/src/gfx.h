@@ -8,6 +8,9 @@
 #include <glm/vec4.hpp>
 
 
+constexpr u32 GfxTimestampSlots = 4u;
+constexpr u32 GfxTimestampsPerSlot = 16u;
+
 struct GfxDevice;
 struct GfxCommandPool;
 struct GfxCommandBuffer;
@@ -265,9 +268,13 @@ void gfxBlit(GfxCommandBuffer *pCommands, const GfxRenderView *pSrc, const GfxRe
 void gfxBeginLabel(GfxCommandBuffer *pCommands, const char *pName);
 void gfxEndLabel(GfxCommandBuffer *pCommands);
 
-void gfxBeginGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
-void gfxEndGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
-[[nodiscard]] u64 gfxReadGpuTimeNs(const GfxDevice *pDevice, u32 slotIndex);
+// GPU timestamps, one slot per frame in flight. A timestamp is taken once all commands before it have finished, so the
+// difference between two of them is the time of the passes in between.
+// Resetting must precede every reuse of a slot, and the GPU must have finished the frame that used it.
+void gfxResetTimestamps(GfxDevice *pDevice, u32 slotIndex);
+void gfxWriteTimestamp(GfxCommandBuffer *pCommands, u32 slotIndex, u32 timestampIndex);
+// Reads the first timestamps of a slot, relative to its first one. Returns false if any of them was not written.
+[[nodiscard]] bool gfxReadTimestampsNs(const GfxDevice *pDevice, u32 slotIndex, u32 timestampCount, u64 *pOutTimesNs);
 
 [[nodiscard]] GfxTimelineSemaphore *gfxCreateTimelineSemaphore(GfxDevice *pDevice, u64 initialValue);
 void gfxDestroyTimelineSemaphore(GfxTimelineSemaphore *pSemaphore);

@@ -67,12 +67,27 @@ target_compile_definitions(lucid_glm INTERFACE
     GLM_FORCE_DEPTH_ZERO_TO_ONE
 )
 
+# Dear ImGui (submodule), core library only: debugUi draws it through gfx. Always optimized, so that the UI does not
+# distort the CPU times it shows in debug builds.
+set(IMGUI_DIR "${CMAKE_SOURCE_DIR}/third_party/runtime/imgui")
+add_library(lucid_imgui STATIC
+    "${IMGUI_DIR}/imgui.cpp"
+    "${IMGUI_DIR}/imgui_draw.cpp"
+    "${IMGUI_DIR}/imgui_tables.cpp"
+    "${IMGUI_DIR}/imgui_widgets.cpp"
+)
+target_include_directories(lucid_imgui SYSTEM PUBLIC "${IMGUI_DIR}")
+target_compile_definitions(lucid_imgui PUBLIC IMGUI_USER_CONFIG="runtime/src/imguiConfig.h")
+target_compile_options(lucid_imgui PRIVATE -fno-exceptions -fno-rtti -O2)
+target_link_libraries(lucid_imgui PUBLIC lucid_shared)
+
 # lucidGfx runtime executable
 add_executable(lucid_runtime
     src/main.cpp
     src/platform_linux.cpp
     src/gfx.cpp
     src/debugOverlay.cpp
+    src/debugUi.cpp
     src/meshPass.cpp
     src/orbitCamera.cpp
     src/stringUtil.cpp
@@ -82,6 +97,7 @@ target_link_libraries(lucid_runtime PRIVATE
     lucid_shared
     lucid_volk
     lucid_glm
+    lucid_imgui
     lucid_xdg_shell
     PkgConfig::WAYLAND_CLIENT
     PkgConfig::XKBCOMMON

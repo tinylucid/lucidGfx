@@ -1,19 +1,26 @@
 #include "meshcook/meshletBuild.h"
 
 #include <meshoptimizer.h>
+#include <stddef.h>
+
+#define CLUSTERLOD_IMPLEMENTATION
+#include <clusterlod.h>
 
 
-// Trades cluster compactness for tighter normal cones. Measured on dense sculpts against 0.0: 0.5 leaves 3-4% fewer
-// vertices after cone culling for ~4% larger bounds, while 1.0 culls about as well but inflates bounds by ~60%.
-static constexpr f32 MeshletConeWeight = 0.5f;
+// Weight of a unit normal difference against a position error during simplification, as in meshoptimizer's own demo.
+static constexpr f32 NormalWeight = 0.5f;
 
-static void buildMeshlets(const IndexedMesh &mesh, MeshletMesh *pOutMesh);
+static void buildLodMeshlets(const IndexedMesh &mesh, MeshletMesh *pOutMesh);
+static clodConfig makeLodConfig();
+static u32 addLodGroup(const IndexedMesh &mesh, const clodGroup &group, const clodCluster *pClusters,
+                       usize clusterCount, MeshletMesh *pOutMesh);
+static void addMeshlet(const IndexedMesh &mesh, const clodCluster &cluster, MeshletMesh *pOutMesh);
 static u32 packNormalCone(const meshopt_Bounds &bounds);
 static void reorderVerticesForFetch(const IndexedMesh &mesh, MeshletMesh *pOutMesh);
 
 void meshletBuild(const IndexedMesh &mesh, MeshletMesh *pOutMesh)
 {
-    buildMeshlets(mesh, pOutMesh);
+    buildLodMeshlets(mesh, pOutMesh);
     reorderVerticesForFetch(mesh, pOutMesh);
 
     const meshopt_Bounds bounds = meshopt_computeSphereBounds(&pOutMesh->vertices[0].positionX,
@@ -25,51 +32,99 @@ void meshletBuild(const IndexedMesh &mesh, MeshletMesh *pOutMesh)
     pOutMesh->boundsRadius = bounds.radius;
 }
 
-static void buildMeshlets(const IndexedMesh &mesh, MeshletMesh *pOutMesh)
+static void buildLodMeshlets(const IndexedMesh &mesh, MeshletMesh *pOutMesh)
 {
-    const usize indexCount = mesh.indices.size();
-    const f32 *pPositions = &mesh.vertices[0].positionX;
+    // The attributes are all floats of GpuVertex, so that both texture coordinates can be protected although they are
+    // not adjacent. Attributes with zero weight do not affect simplification.
+    const f32 attributeWeights[] = { 0.0f, 0.0f, 0.0f, 0.0f, NormalWeight, NormalWeight, NormalWeight, 0.0f };
+    const u32 texCoordMask = (1u << (offsetof(GpuVertex, texCoordU) / sizeof(f32))) |
+                             (1u << (offsetof(GpuVertex, texCoordV) / sizeof(f32)));
+    static_assert(sizeof(attributeWeights) == sizeof(GpuVertex), "Every float of GpuVertex needs a weight.");
+    static_assert(offsetof(GpuVertex, normalX) == (4u * sizeof(f32)), "The weights must match the normal.");
 
-    std::vector<meshopt_Meshlet> meshlets(meshopt_buildMeshletsBound(indexCount, GpuMeshletMaxVertices,
-                                                                     GpuMeshletMaxTriangles));
-    std::vector<u8> localIndices(indexCount);
-    pOutMesh->meshletVertices.resize(indexCount);
-    const usize meshletCount = meshopt_buildMeshlets(meshlets.data(), pOutMesh->meshletVertices.data(),
-                                                     localIndices.data(), mesh.indices.data(), indexCount, pPositions,
-                                                     mesh.vertices.size(), sizeof(GpuVertex), GpuMeshletMaxVertices,
-                                                     GpuMeshletMaxTriangles, MeshletConeWeight);
+    clodMesh source{};
+    source.indices = mesh.indices.data();
+    source.index_count = mesh.indices.size();
+    source.vertex_count = mesh.vertices.size();
+    source.vertex_positions = &mesh.vertices[0].positionX;
+    source.vertex_positions_stride = sizeof(GpuVertex);
+    source.vertex_attributes = &mesh.vertices[0].positionX;
+    source.vertex_attributes_stride = sizeof(GpuVertex);
+    source.attribute_weights = attributeWeights;
+    source.attribute_count = ARRAY_COUNT(attributeWeights);
+    source.attribute_protect_mask = texCoordMask;
 
-    const meshopt_Meshlet &lastMeshlet = meshlets[meshletCount - 1u];
-    pOutMesh->meshletVertices.resize(lastMeshlet.vertex_offset + lastMeshlet.vertex_count);
-    pOutMesh->meshletTriangles.reserve(indexCount / 3u);
-    pOutMesh->meshlets.reserve(meshletCount);
+    clodBuild(makeLodConfig(), source,
+              [&](const clodGroup &group, const clodCluster *pClusters, usize clusterCount) -> int
+              {
+                  return static_cast<int>(addLodGroup(mesh, group, pClusters, clusterCount, pOutMesh));
+              });
+}
 
-    for (usize i = 0u; i < meshletCount; i += 1u)
+static clodConfig makeLodConfig()
+{
+    clodConfig config = clodDefaultConfig(GpuMeshletMaxTriangles);
+    config.max_vertices = GpuMeshletMaxVertices;
+    return config;
+}
+
+// Returns the index of the new group, which clusterlod passes on to the clusters simplified from it.
+static u32 addLodGroup(const IndexedMesh &mesh, const clodGroup &group, const clodCluster *pClusters,
+                       usize clusterCount, MeshletMesh *pOutMesh)
+{
+    const u32 groupIndex = static_cast<u32>(pOutMesh->lodGroups.size());
+
+    GpuLodGroup lodGroup{};
+    lodGroup.boundsCenterX = group.simplified.center[0];
+    lodGroup.boundsCenterY = group.simplified.center[1];
+    lodGroup.boundsCenterZ = group.simplified.center[2];
+    lodGroup.boundsRadius = group.simplified.radius;
+    lodGroup.error = group.simplified.error;
+    lodGroup.lodLevel = static_cast<u32>(group.depth);
+    lodGroup.firstMeshlet = static_cast<u32>(pOutMesh->meshlets.size());
+    lodGroup.meshletCount = static_cast<u32>(clusterCount);
+    pOutMesh->lodGroups.push_back(lodGroup);
+
+    for (usize i = 0u; i < clusterCount; i += 1u)
     {
-        const meshopt_Meshlet &source = meshlets[i];
-        u32 *pVertices = &pOutMesh->meshletVertices[source.vertex_offset];
-        u8 *pIndices = &localIndices[source.triangle_offset];
-        meshopt_optimizeMeshlet(pVertices, pIndices, source.triangle_count, source.vertex_count);
-        const meshopt_Bounds bounds = meshopt_computeMeshletBounds(pVertices, pIndices, source.triangle_count,
-                                                                   pPositions, mesh.vertices.size(),
-                                                                   sizeof(GpuVertex));
+        GpuClusterLod clusterLod{};
+        clusterLod.groupIndex = groupIndex;
+        clusterLod.refinedGroupIndex = (pClusters[i].refined < 0) ? GpuInvalidLodGroup
+                                                                  : static_cast<u32>(pClusters[i].refined);
+        pOutMesh->clusterLods.push_back(clusterLod);
+        addMeshlet(mesh, pClusters[i], pOutMesh);
+    }
+    return groupIndex;
+}
 
-        GpuMeshlet meshlet{};
-        meshlet.boundsCenterX = bounds.center[0];
-        meshlet.boundsCenterY = bounds.center[1];
-        meshlet.boundsCenterZ = bounds.center[2];
-        meshlet.boundsRadius = bounds.radius;
-        meshlet.vertexOffset = source.vertex_offset;
-        meshlet.triangleOffset = static_cast<u32>(pOutMesh->meshletTriangles.size());
-        meshlet.vertexAndTriCount = gpuPackMeshletCounts(source.vertex_count, source.triangle_count);
-        meshlet.coneAxisAndCutoff = packNormalCone(bounds);
-        pOutMesh->meshlets.push_back(meshlet);
+static void addMeshlet(const IndexedMesh &mesh, const clodCluster &cluster, MeshletMesh *pOutMesh)
+{
+    u32 vertices[GpuMeshletMaxVertices];
+    u8 localIndices[GpuMeshletMaxTriangles * 3u];
+    const usize vertexCount = clodLocalIndices(vertices, localIndices, cluster.indices, cluster.index_count);
+    const usize triangleCount = cluster.index_count / 3u;
 
-        for (u32 j = 0u; j < source.triangle_count; j += 1u)
-        {
-            const u8 *pTriangle = pIndices + (j * 3u);
-            pOutMesh->meshletTriangles.push_back(gpuPackMeshletTriangle(pTriangle[0], pTriangle[1], pTriangle[2]));
-        }
+    // clodCluster::bounds covers the whole group, which is too loose for culling.
+    const meshopt_Bounds bounds = meshopt_computeMeshletBounds(vertices, localIndices, triangleCount,
+                                                               &mesh.vertices[0].positionX, mesh.vertices.size(),
+                                                               sizeof(GpuVertex));
+
+    GpuMeshlet meshlet{};
+    meshlet.boundsCenterX = bounds.center[0];
+    meshlet.boundsCenterY = bounds.center[1];
+    meshlet.boundsCenterZ = bounds.center[2];
+    meshlet.boundsRadius = bounds.radius;
+    meshlet.vertexOffset = static_cast<u32>(pOutMesh->meshletVertices.size());
+    meshlet.triangleOffset = static_cast<u32>(pOutMesh->meshletTriangles.size());
+    meshlet.vertexAndTriCount = gpuPackMeshletCounts(static_cast<u32>(vertexCount), static_cast<u32>(triangleCount));
+    meshlet.coneAxisAndCutoff = packNormalCone(bounds);
+    pOutMesh->meshlets.push_back(meshlet);
+
+    pOutMesh->meshletVertices.insert(pOutMesh->meshletVertices.end(), vertices, vertices + vertexCount);
+    for (usize i = 0u; i < triangleCount; i += 1u)
+    {
+        const u8 *pTriangle = localIndices + (i * 3u);
+        pOutMesh->meshletTriangles.push_back(gpuPackMeshletTriangle(pTriangle[0], pTriangle[1], pTriangle[2]));
     }
 }
 

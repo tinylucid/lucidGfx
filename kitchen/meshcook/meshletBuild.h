@@ -3,5 +3,5 @@
 #include "meshcook/meshTypes.h"
 
 
-// The mesh must contain at least one triangle.
+// Builds the meshlets of every LOD and the DAG that connects them. The mesh must contain at least one triangle.
 void meshletBuild(const IndexedMesh &mesh, MeshletMesh *pOutMesh);

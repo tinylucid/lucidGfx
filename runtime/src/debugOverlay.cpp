@@ -533,6 +533,8 @@ void debugOverlayAddMetrics(DebugOverlay *pOverlay, const DebugOverlayMetrics *p
         { "ZOOM: ", "SCROLL", greenKeyColor },
         { "RESET VIEW: ", "R", greenKeyColor },
         { "SHADING: ", "M", greenKeyColor },
+        { "DEBUG TEXT: ", "F1", greenKeyColor },
+        { "DEBUG UI: ", "F2", greenKeyColor },
         { "PRESENT MODE: ", "V", greenKeyColor },
         { "QUIT: ", "ESC", greenKeyColor }
     };

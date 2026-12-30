@@ -26,7 +26,7 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 ├── shaders/                    # .slang sources & shared .slang headers (tracked in git)
 ├── runtime/                    # Vulkan 1.4 engine (strict cpp_coding_specification, zero STL/kitchen deps)
 │   ├── CMakeLists.txt
-│   └── src/                    # gfx*, platform*, meshPass*, orbitCamera*, debugOverlay*, stringUtil* modules; io* (Phase 3)
+│   └── src/                    # gfx*, platform*, meshPass*, orbitCamera*, debugUi*, debugOverlay*, stringUtil* modules; io* (Phase 3)
 ├── kitchen/                    # Offline asset manager & modular CLI cookers
 │   ├── CMakeLists.txt
 │   ├── common/                 # Binary blob writer, depfile emitter, xxHash3/BLAKE3
@@ -37,8 +37,8 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 │   └── dashboard/              # GUI + watcher (Phase 2): AssetCooker-style ImGui runner
 ├── scripts/                    # Developer scripts (GPU capture)
 ├── third_party/
-│   ├── runtime/                # Submodules: volk, glm
-│   └── kitchen/                # Submodules: slang, meshoptimizer, fast_obj, cgltf, imgui, bc7enc_rdo
+│   ├── runtime/                # Submodules: volk, glm, imgui
+│   └── kitchen/                # Submodules: slang, meshoptimizer, fast_obj, cgltf, bc7enc_rdo
 ├── assets/                     # Raw source assets: OBJ, glTF Bistro, etc. (gitignored)
 ├── intermediate/               # Per-asset cooked outputs: .clod, .texbin (gitignored)
 └── cooked/                     # Final runtime-ingestible .shdr and .pak files (gitignored)
@@ -52,7 +52,7 @@ A single thin `CMake` configuration generating `Ninja` build files governs the e
 
 * **Why unified:** One `build.ninja` graph, automatic header dependency tracking when `shared/` structs change (preventing silent ABI drift between `kitchen` and `runtime`), and a single `compile_commands.json` for `clangd` and IDE tooling.
 
-* **Target-level firewall:** `runtime/CMakeLists.txt` links only `shared`, `third_party/runtime/` (`volk`, `glm`), Linux WSI (`wayland-client` or `xcb`), and system `libc` (as a driver/tool runtime dependency). It has no visibility into `kitchen/` or `third_party/kitchen/`.
+* **Target-level firewall:** `runtime/CMakeLists.txt` links only `shared`, `third_party/runtime/` (`volk`, `glm`, `imgui`), Linux WSI (`wayland-client` or `xcb`), and system `libc` (as a driver/tool runtime dependency). It has no visibility into `kitchen/` or `third_party/kitchen/`.
 
 * **Compiler flags (`runtime` & `shared`):** C++20, `-fno-exceptions -fno-rtti`, strict warnings (`-Wall -Wextra -Wpedantic`).
 
@@ -99,7 +99,11 @@ build/all-release/bin/meshcook --input assets/objs/NYMPH.OBJ --output cooked/nym
 build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...]
 ```
 
-Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal.
+Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level. `V` cycles the present mode.
+
+`F1` toggles the debug text (debug builds only). `F2` toggles the debug UI: GPU time per pass, cluster and triangle counts, LOD error threshold, modes. The UI is in every build, because release builds are the ones to profile. Both are hidden at startup.
+
+A new `.meshbin` version makes the runtime reject older files; recook the meshes then.
 
 Debug builds of `lucid_runtime` pick up recooked shaders while running. After changing `shared/gpuAbi.h`, rebuild and restart the runtime as well: its C++ structs would no longer match the reloaded shaders.
 
@@ -133,6 +137,8 @@ Kept in-tree for reproducible offline builds and pinned versions:
 
   * `glm` (header-only math library matching Slang/GPU conventions)
 
+  * `imgui` (debug UI, pinned to a release tag; only the core library, without its platform and renderer backends. The Phase 2 `kitchen/dashboard` uses the same submodule)
+
 * **`third_party/kitchen/`:**
 
   * `slang` (shader compiler, pinned to a release tag; `kitchen/shadercook` runs its `slangc` as a separate process, and nothing links it)
@@ -142,8 +148,6 @@ Kept in-tree for reproducible offline builds and pinned versions:
   * `fast_obj` (Phase 1 `.obj` ingestion)
 
   * `cgltf` (Phase 2 glTF Bistro ingestion)
-
-  * `imgui` (Phase 2 `kitchen/dashboard` UI)
 
   * `bc7enc_rdo` or equivalent (Phase 2 BC7/BC5/BC4 texture compression)
 

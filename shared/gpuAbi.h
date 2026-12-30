@@ -30,7 +30,18 @@ GPU_CONSTEXPR u32 GpuShadingModeLit = 0u;
 GPU_CONSTEXPR u32 GpuShadingModeMeshletId = 1u;
 GPU_CONSTEXPR u32 GpuShadingModeTriangleId = 2u;
 GPU_CONSTEXPR u32 GpuShadingModeNormal = 3u;
-GPU_CONSTEXPR u32 GpuShadingModeCount = 4u;
+GPU_CONSTEXPR u32 GpuShadingModeLodLevel = 4u;
+GPU_CONSTEXPR u32 GpuShadingModeCount = 5u;
+
+// GpuClusterLod::refinedGroupIndex of clusters that hold source triangles.
+GPU_CONSTEXPR u32 GpuInvalidLodGroup = 0xFFFFFFFFu;
+
+// Linear colors of the LOD level view, packed 0xAABBGGRR. Levels past the end start over.
+GPU_CONSTEXPR u32 GpuLodLevelColorCount = 8u;
+GPU_CONSTEXPR u32 GpuLodLevelColors[GpuLodLevelColorCount] =
+{
+    0xFF2020E0u, 0xFF1080F0u, 0xFF10D0E0u, 0xFF30C030u, 0xFFD0C020u, 0xFFE05020u, 0xFFD030A0u, 0xFFB0B0B0u
+};
 
 
 // 32 bytes: uv packed into w lanes for two 16-byte loads.
@@ -59,6 +70,27 @@ struct GPU_ALIGN(16) GpuMeshlet
     u32 triangleOffset;
     u32 vertexAndTriCount;
     u32 coneAxisAndCutoff;
+};
+
+// 8 bytes: place of a meshlet in the LOD DAG. Kept apart from GpuMeshlet because culling rejects most clusters by LOD.
+struct GpuClusterLod
+{
+    u32 groupIndex;
+    u32 refinedGroupIndex; // The finer group this cluster was simplified from, or GpuInvalidLodGroup.
+};
+
+// 32 bytes: clusters that are simplified together. The bounds and the error belong to the simplified version and never
+// shrink from a group to a coarser one. The error is FLT_MAX if there is no simplified version.
+struct GPU_ALIGN(16) GpuLodGroup
+{
+    float boundsCenterX;
+    float boundsCenterY;
+    float boundsCenterZ;
+    float boundsRadius;
+    float error; // In mesh units.
+    u32 lodLevel; // 0 is the finest.
+    u32 firstMeshlet;
+    u32 meshletCount;
 };
 
 inline u32 gpuPackMeshletCounts(u32 vertexCount, u32 triangleCount)
@@ -117,13 +149,15 @@ struct GPU_ALIGN(16) GpuFloat4
 };
 #endif
 
-// 32 bytes: addresses of the geometry arrays of one mesh.
+// 48 bytes: addresses of the geometry arrays of one mesh.
 struct GPU_ALIGN(16) GpuMeshData
 {
     GPU_PTR(GpuVertex) verticesBda;
     GPU_PTR(u32) meshletVerticesBda;
     GPU_PTR(u32) meshletTrianglesBda;
     GPU_PTR(GpuMeshlet) meshletsBda;
+    GPU_PTR(GpuClusterLod) clusterLodsBda;
+    GPU_PTR(GpuLodGroup) lodGroupsBda;
 };
 
 // 64 bytes: localToRelative holds the rows of the 3x4 transform from mesh space to camera-relative world space
@@ -144,7 +178,7 @@ struct GPU_ALIGN(16) GpuClusterDrawArgs
     u32 groupCountZ;
     u32 clusterCount;
     u32 firstCluster; // Offset of this phase in the visible cluster list.
-    u32 pad0;
+    u32 triangleCount; // Statistics only.
     u32 pad1;
     u32 pad2;
 };
@@ -164,10 +198,10 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     u32 outputTextureIndex;
     u32 viewportWidth;
     u32 viewportHeight;
+    float lodErrorPerDistance; // Largest LOD error to accept at distance 1, in world units.
+    float nearPlaneDistance;
     u32 pad1;
     u32 pad2;
-    u32 pad3;
-    u32 pad4;
 };
 
 // 16 bytes: root params of one per-instance culling dispatch.
@@ -202,16 +236,44 @@ struct GPU_ALIGN(16) GpuDebugTextParams
     u32 pad0;
 };
 
+// 20 bytes: layout of ImDrawVert.
+struct GpuDebugUiVertex
+{
+    float positionX;
+    float positionY;
+    float texCoordU;
+    float texCoordV;
+    u32 colorRgba;
+};
+
+// 48 bytes: root params of one debug UI draw.
+struct GPU_ALIGN(16) GpuDebugUiParams
+{
+    GPU_PTR(GpuDebugUiVertex) verticesBda;
+    GPU_PTR(u32) indicesBda;
+    GPU_PTR(u32) textureBda; // RGBA8 texels, row by row.
+    u32 textureWidth;
+    u32 textureHeight;
+    float screenWidth;
+    float screenHeight;
+    u32 pad0;
+    u32 pad1;
+};
+
 #if !defined(__SLANG__)
     static_assert(sizeof(GpuVertex) == 32u, "GpuVertex must be 32 bytes.");
     static_assert(sizeof(GpuMeshlet) == 32u, "GpuMeshlet must be 32 bytes.");
     static_assert(sizeof(GpuVisibleCluster) == 32u, "GpuVisibleCluster must be 32 bytes.");
     static_assert(sizeof(GpuPassPushData) == 16u, "GpuPassPushData must be 16 bytes.");
-    static_assert(sizeof(GpuMeshData) == 32u, "GpuMeshData must be 32 bytes.");
+    static_assert(sizeof(GpuClusterLod) == 8u, "GpuClusterLod must be 8 bytes.");
+    static_assert(sizeof(GpuLodGroup) == 32u, "GpuLodGroup must be 32 bytes.");
+    static_assert(sizeof(GpuMeshData) == 48u, "GpuMeshData must be 48 bytes.");
     static_assert(sizeof(GpuInstanceData) == 64u, "GpuInstanceData must be 64 bytes.");
     static_assert(sizeof(GpuClusterDrawArgs) == 32u, "GpuClusterDrawArgs must be 32 bytes.");
     static_assert(sizeof(GpuMeshPassParams) == 256u, "GpuMeshPassParams must be 256 bytes.");
     static_assert(sizeof(GpuClusterCullParams) == 16u, "GpuClusterCullParams must be 16 bytes.");
     static_assert(sizeof(GpuDebugTextGlyph) == 32u, "GpuDebugTextGlyph must be 32 bytes.");
     static_assert(sizeof(GpuDebugTextParams) == 32u, "GpuDebugTextParams must be 32 bytes.");
+    static_assert(sizeof(GpuDebugUiVertex) == 20u, "GpuDebugUiVertex must be 20 bytes.");
+    static_assert(sizeof(GpuDebugUiParams) == 48u, "GpuDebugUiParams must be 48 bytes.");
 #endif

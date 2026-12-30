@@ -17,7 +17,9 @@
 
   * Implement first then use project-owned `Span<T>`, `Array<T>`, `StringView`.
 
-  * In `/runtime`, include only freestanding C headers (`<stdint.h>`, `<stddef.h>`). Do not call `libc` allocation, string, or file I/O functions in engine code (`libc` is linked solely for RADV/WSI).
+  * In `/runtime`, include only freestanding C headers (`<stdint.h>`, `<stddef.h>`). Do not call `libc` allocation, string, or file I/O functions in engine code (`libc` is linked solely for RADV/WSI and Dear ImGui).
+
+* **Dear ImGui:** Third-party code, so these rules do not apply to it, but its types and calls stay inside `debugUi.cpp`. It allocates only from the arena that `debugUi` gives it, and its own file, shell, and allocator functions are disabled in `imguiConfig.h`.
 
 * **Math Library (`glm` Mandatory on Host Side):** Use `glm` (`glm::vec2/3/4`, `glm::uvec2/3`, `glm::ivec2`, `glm::dvec3`, `glm::mat4`, etc.) for all host-side vector, matrix, color, and extent math in `/runtime`. Do **not** define custom host-side vector/tuple/color wrapper structs (e.g., `GfxUint2`, `GfxUint3`, `GfxClearColor`). `shared/` stays zero-dependency POD scalars so Slang shaders include it cleanly without `glm`. Operator overloading is **banned** on engine types, with an explicit exception for `glm`.
 

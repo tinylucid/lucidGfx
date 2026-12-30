@@ -12,12 +12,15 @@ struct IndexedMesh
     std::vector<u32> indices;
 };
 
+// Meshlets of all LODs, ordered from the finest level to the coarsest. Each LOD group is a contiguous range.
 struct MeshletMesh
 {
     std::vector<GpuVertex> vertices;
     std::vector<u32> meshletVertices;
     std::vector<u32> meshletTriangles;
     std::vector<GpuMeshlet> meshlets;
+    std::vector<GpuClusterLod> clusterLods;
+    std::vector<GpuLodGroup> lodGroups;
     f32 boundsCenter[3];
     f32 boundsRadius;
 };

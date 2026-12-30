@@ -200,7 +200,11 @@ static bool loadMesh(GfxDevice *pDevice, const char *pMeshPath, MeshPassMesh *pO
             pOutMeshData->meshletVerticesBda = baseAddress + header.meshletVerticesOffsetBytes;
             pOutMeshData->meshletTrianglesBda = baseAddress + header.meshletTrianglesOffsetBytes;
             pOutMeshData->meshletsBda = baseAddress + header.meshletsOffsetBytes;
+            pOutMeshData->clusterLodsBda = baseAddress + header.clusterLodsOffsetBytes;
+            pOutMeshData->lodGroupsBda = baseAddress + header.lodGroupsOffsetBytes;
             pOutMesh->meshletCount = header.meshletCount;
+            pOutMesh->sourceTriangleCount = header.sourceTriangleCount;
+            pOutMesh->lodLevelCount = header.lodLevelCount;
             pOutMesh->boundsCenter = glm::vec3(header.boundsCenter[0], header.boundsCenter[1], header.boundsCenter[2]);
             pOutMesh->boundsRadius = header.boundsRadius;
         }
@@ -220,11 +224,13 @@ static bool validateMeshHeader(const AssetMeshHeader &header, u64 fileSizeBytes)
 {
     return assetValidateBlobHeader(&header.blob, AssetMagicMesh, AssetFormatVersionMesh,
                                    static_cast<u32>(sizeof(AssetMeshHeader)), fileSizeBytes) &&
-           (header.meshletCount > 0u) &&
+           (header.meshletCount > 0u) && (header.lodGroupCount > 0u) &&
            isSectionValid(header.blob, header.verticesOffsetBytes, header.vertexCount, sizeof(GpuVertex)) &&
            isSectionValid(header.blob, header.meshletVerticesOffsetBytes, header.meshletVertexCount, sizeof(u32)) &&
            isSectionValid(header.blob, header.meshletTrianglesOffsetBytes, header.meshletTriangleCount, sizeof(u32)) &&
-           isSectionValid(header.blob, header.meshletsOffsetBytes, header.meshletCount, sizeof(GpuMeshlet));
+           isSectionValid(header.blob, header.meshletsOffsetBytes, header.meshletCount, sizeof(GpuMeshlet)) &&
+           isSectionValid(header.blob, header.clusterLodsOffsetBytes, header.meshletCount, sizeof(GpuClusterLod)) &&
+           isSectionValid(header.blob, header.lodGroupsOffsetBytes, header.lodGroupCount, sizeof(GpuLodGroup));
 }
 
 static bool isSectionValid(const AssetBlobHeader &blob, u64 offsetBytes, u64 count, u64 strideBytes)
@@ -349,10 +355,13 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands
     u32 meshletCounts[MeshPassMaxInstances];
     const u32 instanceCount = writeFrameConstants(pPass, *pDesc, meshletCounts);
     cullClusters(*pPass, pCommands, pDesc->frameSlot, meshletCounts, instanceCount);
+    gfxWriteTimestamp(pCommands, pDesc->frameSlot, pDesc->firstTimestamp);
     gfxBarrier(pCommands, GfxStageCompute, GfxStageIndirect | GfxStageGeometry | GfxStageCompute);
     drawVisibility(*pPass, pCommands, pDesc->frameSlot, GfxLoadOp::Clear);
+    gfxWriteTimestamp(pCommands, pDesc->frameSlot, pDesc->firstTimestamp + 1u);
     gfxBarrier(pCommands, GfxStageRaster, GfxStageCompute);
     shadeVisibility(*pPass, pCommands, pDesc->frameSlot);
+    gfxWriteTimestamp(pCommands, pDesc->frameSlot, pDesc->firstTimestamp + 2u);
     gfxBarrier(pCommands, GfxStageCompute, GfxStageBlit | GfxStageHost);
     return pPass->pColorTarget;
 }
@@ -436,6 +445,13 @@ static void writeViewParams(const MeshPass &pass, const MeshPassDrawDesc &desc, 
 
     pOutParams->viewportWidth = pass.targetExtent.x;
     pOutParams->viewportHeight = pass.targetExtent.y;
+
+    // The view rotation keeps lengths, so the second row still has the length of the projection's y scale. The third
+    // row holds only the near plane distance.
+    const f32 projectionScaleY = glm::length(glm::vec3(rows[1]));
+    const f32 pixelsAtUnitDistance = projectionScaleY * 0.5f * static_cast<f32>(pass.targetExtent.y);
+    pOutParams->lodErrorPerDistance = desc.lodErrorPixels / pixelsAtUnitDistance;
+    pOutParams->nearPlaneDistance = rows[2].w;
 }
 
 static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassInstance &instance,
@@ -514,13 +530,18 @@ static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u
     gfxEndLabel(pCommands);
 }
 
-u32 meshPassReadVisibleClusterCount(const MeshPass *pPass, u32 frameSlot)
+MeshPassCounters meshPassReadCounters(const MeshPass *pPass, u32 frameSlot)
 {
     if ((pPass == nullptr) || (frameSlot >= MeshPassFrameSlots) || (pPass->frameHeaps[frameSlot].pCpu == nullptr))
     {
-        return 0u;
+        return MeshPassCounters{};
     }
-    return asFrameConstants(pPass->frameHeaps[frameSlot].pCpu)->drawArgs.clusterCount;
+
+    const GpuClusterDrawArgs drawArgs = asFrameConstants(pPass->frameHeaps[frameSlot].pCpu)->drawArgs;
+    MeshPassCounters counters{};
+    counters.clusterCount = drawArgs.clusterCount;
+    counters.triangleCount = drawArgs.triangleCount;
+    return counters;
 }
 
 // Reinterpret file and mapped GPU heap bytes as typed ABI structs.

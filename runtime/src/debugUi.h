@@ -1,0 +1,110 @@
+#pragma once
+
+#include "runtime/src/gfx.h"
+#include "shared/baseTypes.h"
+
+#include <glm/vec2.hpp>
+
+
+constexpr u32 DebugUiFrameSlots = 2u;
+constexpr u32 DebugUiMaxTextures = 8u;
+constexpr u32 DebugUiHistoryLength = 240u;
+constexpr u32 DebugUiHeapSizeClassCount = 22u;
+
+struct ImGuiContext;
+struct DebugUiFreeBlock;
+
+struct DebugUiInput
+{
+    glm::uvec2 screenExtent;
+    glm::vec2 pointerPos;
+    f32 scrollDelta; // Positive scrolls down.
+    f32 deltaSeconds;
+    bool pointerInside;
+    bool leftButtonDown;
+    bool middleButtonDown;
+    bool rightButtonDown;
+};
+
+struct DebugUiPassTime
+{
+    const char *pName;
+    u64 gpuTimeNs;
+};
+
+struct DebugUiStats
+{
+    const char *pGpuName;
+    glm::uvec2 screenExtent;
+    u64 fps;
+    u64 frameIntervalNs;
+    u64 cpuWorkNs;
+    u64 gpuFrameNs;
+    u64 gpuBudgetNs;
+    const DebugUiPassTime *pPassTimes;
+    u32 passCount;
+    u32 visibleClusterCount;
+    u32 totalClusterCount; // Of all LODs.
+    u32 renderedTriangleCount;
+    u64 sourceTriangleCount;
+    u32 lodLevelCount;
+    const char *const *ppPresentModeNames;
+    u32 presentModeCount;
+};
+
+// Set to the current values by the caller and changed by the UI.
+struct DebugUiSettings
+{
+    u32 shadingMode; // GpuShadingMode*
+    f32 lodErrorPixels;
+    u32 presentMode;
+    bool isTurntableEnabled;
+    bool isCameraResetRequested;
+};
+
+// Power-of-two size classes on top of one arena. ImGui stops allocating once its buffers have grown.
+struct DebugUiHeap
+{
+    u8 *pBytes;
+    u64 usedBytes;
+    DebugUiFreeBlock *pFreeBlocks[DebugUiHeapSizeClassCount];
+};
+
+struct DebugUiTexture
+{
+    GfxGpuHeap texels;
+    glm::uvec2 extent;
+};
+
+// Dear ImGui drawn through gfx. ImGui supports one context per thread, so create at most one DebugUi.
+struct DebugUi
+{
+    DISALLOW_COPY_AND_MOVE(DebugUi);
+
+    DebugUi() = default;
+
+    GfxDevice *pDevice = nullptr;
+    GfxPso *pPso = nullptr;
+    ImGuiContext *pContext = nullptr;
+    DebugUiHeap heap{};
+    GfxGpuHeap frameHeaps[DebugUiFrameSlots]{};
+    DebugUiTexture textures[DebugUiMaxTextures]{};
+    f32 gpuTimeHistoryMs[DebugUiHistoryLength]{};
+    u32 historyIndex = 0u;
+    f32 scale = 0.0f;
+    bool isVisible = false;
+    bool wantsPointer = false; // The pointer is over the UI or dragging something in it.
+};
+
+[[nodiscard]] bool debugUiCreate(GfxDevice *pDevice, const GfxShaderStage *pVertexShader,
+                                 const GfxShaderStage *pFragmentShader, GfxFormat colorFormat, DebugUi *pOutUi);
+// Keeps the current shaders on failure. The GPU must have finished all frames that drew the UI.
+[[nodiscard]] bool debugUiSetShaders(DebugUi *pUi, const GfxShaderStage *pVertexShader,
+                                     const GfxShaderStage *pFragmentShader, GfxFormat colorFormat);
+void debugUiDestroy(DebugUi *pUi);
+
+// Call once per frame in this order. All of them do nothing while the UI is hidden.
+void debugUiBeginFrame(DebugUi *pUi, const DebugUiInput *pInput);
+void debugUiBuild(DebugUi *pUi, const DebugUiStats *pStats, DebugUiSettings *pSettings);
+// Draws into the current render pass. The GPU must have finished the last frame of the slot.
+void debugUiDraw(DebugUi *pUi, GfxCommandBuffer *pCommands, u32 frameSlot);
