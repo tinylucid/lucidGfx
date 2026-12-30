@@ -3,6 +3,7 @@
 #include "runtime/src/arena.h"
 #include "runtime/src/gfx.h"
 #include "shared/baseTypes.h"
+#include "shared/gpuAbi.h"
 
 #include <glm/mat3x3.hpp>
 #include <glm/mat4x4.hpp>
@@ -15,7 +16,7 @@ constexpr u32 MeshPassMaxMeshes = 4096u;
 constexpr u32 MeshPassMaxInstances = 16384u;
 constexpr u32 MeshPassMaxCullTasks = 65535u; // Largest dispatch that every device supports.
 constexpr u32 MeshPassMaxVisibleClusters = 1u << 20u;
-constexpr u32 MeshPassTimestampCount = 3u; // After culling, the visibility buffer and shading.
+constexpr u32 MeshPassTimestampCount = 6u; // After every pass listed at MeshPass; shading comes last.
 
 struct MeshPassInstance
 {
@@ -44,12 +45,17 @@ struct MeshPassDrawDesc
     u32 frameSlot;
     u32 shadingMode; // GpuShadingMode*
     f32 lodErrorPixels; // Largest LOD error to accept on screen; 0 draws the source triangles.
+    u32 debugPyramidMip; // Shown by GpuShadingModeDepthPyramid.
+    bool isOcclusionEnabled;
+    bool isCullingFrozen; // Keeps drawing the clusters of the last frame, wherever the camera goes.
     u32 firstTimestamp; // MeshPassTimestampCount timestamps of the frame slot are written from here on.
 };
 
 struct MeshPassShaders
 {
     GfxShaderStage clusterCull;
+    GfxShaderStage clusterRetest;
+    GfxShaderStage depthPyramid;
     GfxShaderStage visibilityMesh;
     GfxShaderStage visibilityFragment;
     GfxShaderStage visibilityShade;
@@ -58,6 +64,8 @@ struct MeshPassShaders
 struct MeshPassPsos
 {
     GfxPso *pClusterCull;
+    GfxPso *pClusterRetest;
+    GfxPso *pDepthPyramid;
     GfxPso *pVisibility;
     GfxPso *pShade;
 };
@@ -84,13 +92,28 @@ struct MeshPassCounters
 {
     u32 clusterCount;
     u32 triangleCount;
+    u32 secondPhaseClusterCount; // Part of clusterCount that last frame's depth had hidden.
+    u32 occludedClusterCount;
 };
 
-// GPU-driven rendering through a visibility buffer:
-//   1. Culling runs over a fixed list of tasks, each a run of clusters of one instance. It selects the LOD, appends the
-//      visible clusters to a list and builds the indirect draw arguments.
+// What the depth pyramid shows. Only valid if the last frame has built it.
+struct MeshPassPyramidView
+{
+    GpuOcclusionView view;
+    glm::dvec3 cameraPosition;
+    bool isValid;
+};
+
+// GPU-driven rendering through a visibility buffer with two-phase occlusion culling:
+//   1. Culling runs over a fixed list of tasks, each a run of clusters of one instance. It selects the LOD and appends
+//      the clusters that were not hidden in the last frame to a list, and the others to a retest list.
 //   2. One indirect mesh draw writes cluster and triangle ids plus depth.
-//   3. A compute pass shades every pixel from those ids.
+//   3. A pyramid of the farthest depths is built.
+//   4. The retest list is tested against it, and what is visible after all is appended to the first list.
+//   5. A second indirect draw adds those clusters.
+//   6. A compute pass shades every pixel from the ids.
+// The next frame reuses the pyramid. It lacks the clusters of step 5, which were too few in the Bistro to pay for a
+// rebuild. Heavier scenes may change that.
 struct MeshPass
 {
     DISALLOW_COPY_AND_MOVE(MeshPass);
@@ -104,9 +127,15 @@ struct MeshPass
     GfxGpuHeap meshDataHeap{};
     GfxGpuHeap cullTaskHeap{};
     GfxGpuHeap visibleClusterHeap{};
+    GfxGpuHeap retestClusterHeap{};
+    GfxGpuHeap cullingStateHeap{};
+    GfxGpuHeap pyramidTileHeap{};
     GfxRenderView *pVisibilityTarget = nullptr;
     GfxRenderView *pDepthTarget = nullptr;
     GfxRenderView *pColorTarget = nullptr;
+    GfxRenderView *pDepthPyramid = nullptr; // Null if the targets are too large for it.
+    u32 pyramidMipCount = 0u;
+    MeshPassPyramidView pyramidView{};
     glm::uvec2 targetExtent{ 0u, 0u };
     MeshPassMesh *pMeshes = nullptr;
     MeshPassTotals totals{};

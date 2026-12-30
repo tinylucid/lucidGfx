@@ -34,7 +34,7 @@ static constexpr f32 MaxLodErrorPixels = 32.0f;
 static constexpr f64 NanosPerMilli = 1000000.0;
 
 static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triangle ID", "Normal", "LOD Level",
-                                                      "Material ID" };
+                                                      "Material ID", "Depth Pyramid" };
 static_assert(ARRAY_COUNT(ShadingModeNames) == GpuShadingModeCount, "Every shading mode needs a name.");
 
 static_assert(sizeof(ImDrawVert) == sizeof(GpuDebugUiVertex), "GpuDebugUiVertex must match ImDrawVert.");
@@ -74,6 +74,8 @@ static constexpr ThemeColor ThemeColors[] =
     { ImGuiCol_FrameBgActive, FieldHoveredColor },
     { ImGuiCol_CheckMark, IM_COL32(0xFF, 0xFF, 0xFF, 0xFF) },
     { ImGuiCol_CheckboxSelectedBg, AccentColor },
+    { ImGuiCol_SliderGrab, AccentColor },
+    { ImGuiCol_SliderGrabActive, AccentHoveredColor },
     { ImGuiCol_Button, FieldColor },
     { ImGuiCol_ButtonHovered, FieldHoveredColor },
     { ImGuiCol_ButtonActive, AccentColor },
@@ -130,6 +132,7 @@ static void buildFrameGraphs(const DebugUi &ui, const DebugUiStats &stats);
 static void buildPassGraphs(const DebugUi &ui, const DebugUiStats &stats);
 static void buildGraph(const DebugUi &ui, const char *pName, const f32 *pTimesMs, f32 height, f32 budgetMs);
 static void buildGeometry(const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildCulling(const DebugUiStats &stats, DebugUiSettings *pSettings);
 static void buildLodErrorSlider(f32 *pErrorPixels);
 static void buildLodLegend(u32 lodLevelCount);
 static void buildView(const DebugUiStats &stats, DebugUiSettings *pSettings);
@@ -500,6 +503,7 @@ static void buildTabs(const DebugUi &ui, const DebugUiStats &stats, DebugUiSetti
 static void buildRendererTab(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings)
 {
     buildGeometry(stats, pSettings);
+    buildCulling(stats, pSettings);
     buildView(stats, pSettings);
 }
 
@@ -669,6 +673,37 @@ static void buildGeometry(const DebugUiStats &stats, DebugUiSettings *pSettings)
     endPanel();
 }
 
+static void buildCulling(const DebugUiStats &stats, DebugUiSettings *pSettings)
+{
+    if (stats.totalClusterCount == 0u)
+    {
+        return;
+    }
+    if (!beginPanel("Culling"))
+    {
+        endPanel();
+        return;
+    }
+
+    char count[32];
+    formatCount(count, sizeof(count), stats.occludedClusterCount);
+    beginRow("Occluded");
+    ImGui::Text("%s clusters", count);
+    ImGui::SetItemTooltip("In view, but hidden behind something else");
+
+    formatCount(count, sizeof(count), stats.secondPhaseClusterCount);
+    beginRow("Second Pass");
+    ImGui::Text("%s clusters", count);
+    ImGui::SetItemTooltip("Hidden in the last frame, but visible now");
+
+    beginRow("Occlusion");
+    ImGui::Checkbox("Enabled", &pSettings->isOcclusionEnabled);
+    beginRow("");
+    ImGui::Checkbox("Freeze", &pSettings->isCullingFrozen);
+    ImGui::SetItemTooltip("Keeps drawing the current clusters, to look at them from elsewhere.");
+    endPanel();
+}
+
 // A field that fills up with its value. The scale is logarithmic, as small thresholds need finer control.
 static void buildLodErrorSlider(f32 *pErrorPixels)
 {
@@ -746,6 +781,14 @@ static void buildView(const DebugUiStats &stats, DebugUiSettings *pSettings)
         {
             beginRow("");
             buildLodLegend(stats.lodLevelCount);
+        }
+        if (pSettings->shadingMode == GpuShadingModeDepthPyramid)
+        {
+            const u32 firstMip = 0u;
+            const u32 lastMip = GpuPyramidMaxMips - 1u;
+            beginRow("Mip");
+            ImGui::SliderScalar("##mip", ImGuiDataType_U32, &pSettings->debugPyramidMip, &firstMip, &lastMip, "%u",
+                                ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
         }
         beginRow("Camera");
         ImGui::Checkbox("Turntable", &pSettings->isTurntableEnabled);

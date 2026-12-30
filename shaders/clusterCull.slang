@@ -1,4 +1,4 @@
-#include "shaders/meshCommon.slang"
+#include "shaders/cullCommon.slang"
 
 // True if the simplified version of the group looks the same as the group itself, within the pixel error threshold.
 // Two clusters that depend on the same group must get the same answer, hence precise.
@@ -26,16 +26,6 @@ static bool isLodSelected(GpuMeshPassParams *pParams, GpuMeshData mesh, GpuClust
                                      scale);
 }
 
-static bool isInsideFrustum(GpuMeshPassParams *pParams, float3 center, float radius)
-{
-    bool isInside = true;
-    for (uint i = 0u; i < 5u; i += 1u)
-    {
-        isInside = isInside && (dot(pParams->frustumPlanes[i], float4(center, 1.0f)) >= -radius);
-    }
-    return isInside;
-}
-
 // The camera is the origin of camera-relative space, so center is also the vector from the camera to the cluster.
 static bool isBackfacing(float3 center, float radius, float3 coneAxis, float coneCutoff)
 {
@@ -59,51 +49,28 @@ void cullMain(uint taskIndex : SV_GroupID, uint threadIndex : SV_GroupThreadID, 
     }
 
     bool isVisible = false;
+    bool needsRetest = false;
     uint triangleCount = 0u;
     uint meshletIndex = task.firstMeshlet + threadIndex;
     if ((threadIndex < task.meshletCount) &&
         isLodSelected(pParams, mesh, mesh.clusterLodsBda[meshletIndex], localToRelative, instance.scale))
     {
         GpuMeshlet meshlet = mesh.meshletsBda[meshletIndex];
-        float3 localCenter = float3(meshlet.boundsCenterX, meshlet.boundsCenterY, meshlet.boundsCenterZ);
         float4 localCone = unpackSnorm4x8ToFloat(meshlet.coneAxisAndCutoff);
-        float3 center = mul(localToRelative, float4(localCenter, 1.0f));
+        float3 center = loadMeshletCenter(meshlet, localToRelative);
         float3 coneAxis = mul(localToRelative, float4(localCone.xyz, 0.0f)) / instance.scale;
         float radius = meshlet.boundsRadius * instance.scale;
         bool isDoubleSided = (instance.flags & GpuInstanceFlagDoubleSided) != 0u;
         isVisible = isInsideFrustum(pParams, center, radius) &&
                     (isDoubleSided || !isBackfacing(center, radius, coneAxis, localCone.w));
+        // Only a guess, as last frame's depth may be outdated. The second phase corrects it.
+        needsRetest = isVisible && ((pParams->flags & GpuMeshPassFlagTestPreviousPyramid) != 0u) &&
+                      isOccluded(pParams, pParams->previousView, center, radius);
+        isVisible = isVisible && !needsRetest;
         triangleCount = isVisible ? gpuGetMeshletTriangleCount(meshlet.vertexAndTriCount) : 0u;
     }
 
-    // One atomic per wave and counter keeps contention on the shared counters low.
-    uint waveCount = WaveActiveCountBits(isVisible);
-    uint waveOffset = WavePrefixCountBits(isVisible);
-    uint waveTriangleCount = WaveActiveSum(triangleCount);
-    if (waveCount == 0u)
-    {
-        return;
-    }
-
-    GpuClusterDrawArgs *pDrawArgs = pParams->drawArgsBda;
-    uint phaseOffset = 0u;
-    if (WaveIsFirstLane())
-    {
-        InterlockedAdd(pDrawArgs->clusterCount, waveCount, phaseOffset);
-        InterlockedAdd(pDrawArgs->triangleCount, waveTriangleCount);
-        InterlockedMax(pDrawArgs->groupCountY,
-                       (phaseOffset + waveCount + GpuClusterGridWidth - 1u) / GpuClusterGridWidth);
-    }
-    phaseOffset = WaveReadLaneFirst(phaseOffset);
-
-    if (isVisible)
-    {
-        GpuVisibleCluster cluster = {};
-        cluster.groupBda = instance.meshBda;
-        cluster.instanceId = task.instanceId;
-        cluster.localClusterIndex = meshletIndex;
-        cluster.materialId = instance.materialId;
-        uint clusterIndex = pDrawArgs->firstCluster + phaseOffset + waveOffset;
-        pParams->visibleClustersBda[clusterIndex] = cluster;
-    }
+    appendRetestClusters(pParams, needsRetest, task.instanceId, meshletIndex);
+    appendVisibleClusters(pParams, pParams->drawArgsBda, 0u, isVisible, triangleCount, instance, task.instanceId,
+                          meshletIndex);
 }

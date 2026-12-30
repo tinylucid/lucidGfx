@@ -32,7 +32,21 @@ GPU_CONSTEXPR u32 GpuShadingModeTriangleId = 2u;
 GPU_CONSTEXPR u32 GpuShadingModeNormal = 3u;
 GPU_CONSTEXPR u32 GpuShadingModeLodLevel = 4u;
 GPU_CONSTEXPR u32 GpuShadingModeMaterialId = 5u;
-GPU_CONSTEXPR u32 GpuShadingModeCount = 6u;
+GPU_CONSTEXPR u32 GpuShadingModeDepthPyramid = 6u;
+GPU_CONSTEXPR u32 GpuShadingModeCount = 7u;
+
+// The depth pyramid is built in tiles of source pixels, one compute group each, and a single group reduces all tiles
+// further. A texel of mip m covers 2^(m + GpuPyramidFirstShift) pixels per axis: finer ones cost more than they cull.
+GPU_CONSTEXPR u32 GpuPyramidFirstShift = 2u;
+GPU_CONSTEXPR u32 GpuPyramidTileShift = 6u;
+GPU_CONSTEXPR u32 GpuPyramidTileSize = 1u << GpuPyramidTileShift;
+GPU_CONSTEXPR u32 GpuPyramidMaxTilesPerAxis = 64u;
+GPU_CONSTEXPR u32 GpuPyramidMaxMips = 11u; // One texel covers all tiles.
+
+// GpuMeshPassParams::flags bits.
+GPU_CONSTEXPR u32 GpuMeshPassFlagTestPreviousPyramid = 1u << 0u;
+
+GPU_CONSTEXPR u32 GpuCullPhaseCount = 2u;
 
 // GpuInstanceData::flags bits.
 GPU_CONSTEXPR u32 GpuInstanceFlagDoubleSided = 1u << 0u;
@@ -204,14 +218,59 @@ struct GPU_ALIGN(16) GpuClusterDrawArgs
     u32 pad2;
 };
 
-// 256 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
+// 8 bytes: a cluster that the first culling phase considers occluded.
+struct GpuRetestCluster
+{
+    u32 instanceId;
+    u32 meshletIndex;
+};
+
+// 96 bytes: everything that culling writes besides the cluster lists. Exists once, in VRAM.
+struct GPU_ALIGN(16) GpuCullingState
+{
+    GpuClusterDrawArgs drawArgs[GpuCullPhaseCount];
+    u32 retestGroupCountX; // Starts with VkDispatchIndirectCommand.
+    u32 retestGroupCountY;
+    u32 retestGroupCountZ;
+    u32 retestClusterCount;
+    u32 finishedPyramidGroupCount;
+    u32 pad0;
+    u32 pad1;
+    u32 pad2;
+};
+
+// 64 bytes: a camera for occlusion tests. Positions are relative to the current camera.
+struct GPU_ALIGN(16) GpuOcclusionView
+{
+    GpuFloat4 right;        // w = projection scale in x.
+    GpuFloat4 down;         // w = projection scale in y.
+    GpuFloat4 forward;      // w = near plane distance.
+    GpuFloat4 cameraOffset; // From this camera to the current one.
+};
+
+// 48 bytes: root params of one depth pyramid build.
+struct GPU_ALIGN(16) GpuDepthPyramidParams
+{
+    u32 depthTextureIndex;
+    u32 firstMipTextureIndex; // The storage descriptors of the other mips follow.
+    u32 mipCount;
+    u32 groupCount;
+    u32 viewportWidth;
+    u32 viewportHeight;
+    u32 pad0;
+    u32 pad1;
+    GPU_PTR(u32) tileDepthsBda; // Float bits, GpuPyramidMaxTilesPerAxis per row.
+    GPU_PTR(u32) finishedGroupCountBda;
+};
+
+// 416 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
 struct GPU_ALIGN(16) GpuMeshPassParams
 {
     GPU_PTR(GpuInstanceData) instancesBda;
     GPU_PTR(GpuVisibleCluster) visibleClustersBda;
     GPU_PTR(GpuClusterDrawArgs) drawArgsBda;
     u32 shadingMode;
-    u32 pad0;
+    u32 flags;
     GpuFloat4 relativeToClip[4];  // Matrix rows.
     GpuFloat4 frustumPlanes[5];   // Left, right, top, bottom, near in camera-relative space; normals point inside.
     GpuFloat4 pixelToRelative[3]; // View ray direction = x * [0] + y * [1] + [2] for pixel coordinates xy.
@@ -222,6 +281,14 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     float lodErrorPerDistance; // Largest LOD error to accept at distance 1, in world units.
     float nearPlaneDistance;
     GPU_PTR(GpuCullTask) cullTasksBda;
+    GPU_PTR(GpuCullingState) cullingStateBda;
+    GPU_PTR(GpuRetestCluster) retestClustersBda;
+    u32 pyramidTextureIndex;
+    u32 pyramidMipCount;
+    u32 debugPyramidMip;
+    u32 pad0;
+    GpuOcclusionView currentView;
+    GpuOcclusionView previousView;
 };
 
 // 32 bytes: single GPU-driven debug text glyph or solid rectangle (glyphIndex == 0xFFFFFFFF).
@@ -282,7 +349,11 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuMeshData) == 64u, "GpuMeshData must be 64 bytes.");
     static_assert(sizeof(GpuInstanceData) == 80u, "GpuInstanceData must be 80 bytes.");
     static_assert(sizeof(GpuClusterDrawArgs) == 32u, "GpuClusterDrawArgs must be 32 bytes.");
-    static_assert(sizeof(GpuMeshPassParams) == 256u, "GpuMeshPassParams must be 256 bytes.");
+    static_assert(sizeof(GpuRetestCluster) == 8u, "GpuRetestCluster must be 8 bytes.");
+    static_assert(sizeof(GpuCullingState) == 96u, "GpuCullingState must be 96 bytes.");
+    static_assert(sizeof(GpuOcclusionView) == 64u, "GpuOcclusionView must be 64 bytes.");
+    static_assert(sizeof(GpuDepthPyramidParams) == 48u, "GpuDepthPyramidParams must be 48 bytes.");
+    static_assert(sizeof(GpuMeshPassParams) == 416u, "GpuMeshPassParams must be 416 bytes.");
     static_assert(sizeof(GpuCullTask) == 16u, "GpuCullTask must be 16 bytes.");
     static_assert(sizeof(GpuDebugTextGlyph) == 32u, "GpuDebugTextGlyph must be 32 bytes.");
     static_assert(sizeof(GpuDebugTextParams) == 32u, "GpuDebugTextParams must be 32 bytes.");

@@ -76,23 +76,21 @@ static_assert(ARRAY_COUNT(PresentModeNames) == static_cast<u32>(FramePaceMode::C
 enum class FrameTimestamp : u32
 {
     Begin = 0u,
-    ClusterCull = 1u,
-    Visibility = 2u,
-    VisibilityShade = 3u,
-    Blit = 4u,
-    DebugUi = 5u,
-    Count = 6u
+    FirstMeshPass = 1u, // MeshPassTimestampCount in total.
+    Blit = 7u,
+    DebugUi = 8u,
+    Count = 9u
 };
 
 static constexpr u32 FrameTimestampCount = static_cast<u32>(FrameTimestamp::Count);
 static constexpr u32 FramePassCount = FrameTimestampCount - 1u;
 static constexpr const char *FramePassNames[FramePassCount] =
 {
-    "Cluster Cull", "Visibility", "Shading", "Blit", "Debug UI"
+    "Cull 1", "Draw 1", "Pyramid", "Cull 2", "Draw 2", "Shading", "Blit", "Debug UI"
 };
 
 static_assert(FrameTimestampCount <= GfxTimestampsPerSlot, "Too many timestamps per frame.");
-static_assert((static_cast<u32>(FrameTimestamp::ClusterCull) + MeshPassTimestampCount) ==
+static_assert((static_cast<u32>(FrameTimestamp::FirstMeshPass) + MeshPassTimestampCount) ==
               static_cast<u32>(FrameTimestamp::Blit), "The mesh pass writes the timestamps before the blit.");
 
 static constexpr const char *ShaderDirs[] =
@@ -103,7 +101,7 @@ static constexpr const char *ShaderDirs[] =
 #endif
 };
 
-static constexpr u32 MaxShadersPerSet = 4u;
+static constexpr u32 MaxShadersPerSet = 6u;
 
 enum class ShaderSet : u32
 {
@@ -125,8 +123,8 @@ struct ShaderSetInfo
 static constexpr ShaderSetInfo ShaderSetLut[static_cast<u32>(ShaderSet::Count)] =
 {
     { "triangle", { "triangle.vert.shdr", "triangle.frag.shdr" }, 2u },
-    { "meshPass", { "clusterCull.comp.shdr", "visibility.mesh.shdr", "visibility.frag.shdr",
-                    "visibilityShade.comp.shdr" }, 4u },
+    { "meshPass", { "clusterCull.comp.shdr", "clusterRetest.comp.shdr", "depthPyramid.comp.shdr",
+                    "visibility.mesh.shdr", "visibility.frag.shdr", "visibilityShade.comp.shdr" }, 6u },
     { "debugText", { "debugText.vert.shdr", "debugText.frag.shdr" }, 2u },
     { "debugUi", { "debugUi.vert.shdr", "debugUi.frag.shdr" }, 2u }
 };
@@ -192,6 +190,9 @@ struct App
     f64 turntableAngle = 0.0;
     u32 shadingMode = GpuShadingModeLit;
     f32 lodErrorPixels = DefaultLodErrorPixels;
+    u32 debugPyramidMip = 0u;
+    bool isOcclusionEnabled = true;
+    bool isCullingFrozen = false;
     u64 lastSceneUpdateNs = 0u;
 
     DebugUi debugUi{};
@@ -486,9 +487,11 @@ static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders)
 {
     MeshPassShaders result{};
     result.clusterCull = shaders.stages[0];
-    result.visibilityMesh = shaders.stages[1];
-    result.visibilityFragment = shaders.stages[2];
-    result.visibilityShade = shaders.stages[3];
+    result.clusterRetest = shaders.stages[1];
+    result.depthPyramid = shaders.stages[2];
+    result.visibilityMesh = shaders.stages[3];
+    result.visibilityFragment = shaders.stages[4];
+    result.visibilityShade = shaders.stages[5];
     return result;
 }
 
@@ -592,11 +595,17 @@ static void updateDebugUi(App *pApp)
     settings.shadingMode = pApp->shadingMode;
     settings.lodErrorPixels = pApp->lodErrorPixels;
     settings.presentMode = static_cast<u32>(pApp->paceMode);
+    settings.debugPyramidMip = pApp->debugPyramidMip;
+    settings.isOcclusionEnabled = pApp->isOcclusionEnabled;
+    settings.isCullingFrozen = pApp->isCullingFrozen;
     settings.isTurntableEnabled = !pApp->camera.isUserControlled;
     debugUiBuild(&pApp->debugUi, &stats, &settings);
 
     pApp->shadingMode = settings.shadingMode;
     pApp->lodErrorPixels = settings.lodErrorPixels;
+    pApp->debugPyramidMip = settings.debugPyramidMip;
+    pApp->isOcclusionEnabled = settings.isOcclusionEnabled;
+    pApp->isCullingFrozen = settings.isCullingFrozen;
     pApp->camera.isUserControlled = !settings.isTurntableEnabled;
     if (settings.isCameraResetRequested)
     {
@@ -627,6 +636,8 @@ static DebugUiStats buildDebugUiStats(const App &app, DebugUiPassTime *pPassTime
     stats.pPassTimes = pPassTimes;
     stats.passCount = FramePassCount;
     stats.visibleClusterCount = app.stats.counters.clusterCount;
+    stats.secondPhaseClusterCount = app.stats.counters.secondPhaseClusterCount;
+    stats.occludedClusterCount = app.stats.counters.occludedClusterCount;
     stats.renderedTriangleCount = app.stats.counters.triangleCount;
     stats.totalClusterCount = app.meshPass.totals.clusterCount;
     stats.sourceTriangleCount = app.meshPass.totals.sourceTriangleCount;
@@ -798,7 +809,7 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
         // Passes that do not run take no time.
         for (u32 i = 0u; i < MeshPassTimestampCount; i += 1u)
         {
-            gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::ClusterCull) + i);
+            gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::FirstMeshPass) + i);
         }
     }
     gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::Blit));
@@ -876,7 +887,10 @@ static void renderMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, 
     drawDesc.frameSlot = slotIndex;
     drawDesc.shadingMode = pApp->shadingMode;
     drawDesc.lodErrorPixels = pApp->lodErrorPixels;
-    drawDesc.firstTimestamp = static_cast<u32>(FrameTimestamp::ClusterCull);
+    drawDesc.debugPyramidMip = pApp->debugPyramidMip;
+    drawDesc.isOcclusionEnabled = pApp->isOcclusionEnabled;
+    drawDesc.isCullingFrozen = pApp->isCullingFrozen;
+    drawDesc.firstTimestamp = static_cast<u32>(FrameTimestamp::FirstMeshPass);
 
     const GfxRenderView *pColor = meshPassRender(&pApp->meshPass, pCommands, &drawDesc);
     gfxBeginLabel(pCommands, "blitToBackbuffer");

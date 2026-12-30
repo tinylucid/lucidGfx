@@ -11,6 +11,7 @@
 
 constexpr u32 GfxTimestampSlots = 4u;
 constexpr u32 GfxTimestampsPerSlot = 16u;
+constexpr u32 GfxMaxTextureMips = 12u;
 
 struct GfxDevice;
 struct GfxCommandPool;
@@ -54,8 +55,9 @@ enum class GfxFormat : u32
     D32Float = 4u,
     Rg32Uint = 5u,
     Rgba16Float = 6u,
-    Undefined = 7u,
-    Count = 8u
+    R32Float = 7u,
+    Undefined = 8u,
+    Count = 9u
 };
 
 enum class GfxLoadOp : u32
@@ -116,13 +118,15 @@ enum GfxStage : u32
     GfxStageRaster = 1u << 3u, // Color and depth attachment access.
     GfxStageBlit = 1u << 4u,
     GfxStageHost = 1u << 5u,
-    GfxStageAll = 1u << 6u
+    GfxStageAll = 1u << 6u,
+    GfxStageCopy = 1u << 7u
 };
 
 struct GfxTextureDesc
 {
     GfxFormat format;
     glm::uvec2 extent;
+    u32 mipCount; // 0 means 1. At most GfxMaxTextureMips.
     u32 usage; // GfxTextureUsage bitmask.
 };
 
@@ -257,9 +261,10 @@ void gfxCopyGpuHeap(GfxCommandBuffer *pCommands, const GfxGpuHeap *pDst, u64 dst
 [[nodiscard]] GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands,
                                               const GfxTextureDesc *pDesc);
 void gfxDestroyTexture(GfxRenderView *pTexture);
-// Indices into the global descriptor heap, for ResourceDescriptorHeap in shaders.
+// Indices into the global descriptor heap, for ResourceDescriptorHeap in shaders. The sampled descriptor covers all
+// mips. Storage descriptors cover one mip each and are consecutive.
 [[nodiscard]] u32 gfxGetSampledIndex(const GfxRenderView *pTexture);
-[[nodiscard]] u32 gfxGetStorageIndex(const GfxRenderView *pTexture);
+[[nodiscard]] u32 gfxGetStorageIndex(const GfxRenderView *pTexture, u32 mip);
 
 // Makes writes of srcStages visible to dstStages. Both are GfxStage bitmasks.
 void gfxBarrier(GfxCommandBuffer *pCommands, u32 srcStages, u32 dstStages);
@@ -310,3 +315,6 @@ void gfxDraw(GfxCommandBuffer *pCommands, u64 rootAddress, u32 vertexCount,
 void gfxDrawMeshTasksIndirect(GfxCommandBuffer *pCommands, u64 rootAddress, const GfxGpuHeap *pArgsHeap,
                               u64 argsOffsetBytes);
 void gfxDispatch(GfxCommandBuffer *pCommands, u64 rootAddress, glm::uvec3 groupCount);
+// The group counts are read from three u32 at argsOffsetBytes.
+void gfxDispatchIndirect(GfxCommandBuffer *pCommands, u64 rootAddress, const GfxGpuHeap *pArgsHeap,
+                         u64 argsOffsetBytes);

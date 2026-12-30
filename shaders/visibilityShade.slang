@@ -94,6 +94,15 @@ static float3 shadeCluster(GpuMeshPassParams *pParams, uint2 pixel, uint2 visibi
     return albedo * (0.08f + (0.92f * saturate(dot(normal, lightDirection))));
 }
 
+// Bright is near. Logarithmic, as reverse-Z depth is inversely proportional to the distance.
+static float3 showDepthPyramid(GpuMeshPassParams *pParams, uint2 pixel)
+{
+    Texture2D<float> pyramid = ResourceDescriptorHeap[pParams->pyramidTextureIndex];
+    uint mip = min(pParams->debugPyramidMip, pParams->pyramidMipCount - 1u);
+    float depth = pyramid.Load(int3(pixel >> (mip + GpuPyramidFirstShift), mip));
+    return (depth > 0.0f) ? float3(saturate(1.0f + (log2(depth) / 16.0f))) : float3(0.0f);
+}
+
 [shader("compute")]
 [numthreads(GpuShadeTileSize, GpuShadeTileSize, 1)]
 void shadeMain(uint2 pixel : SV_DispatchThreadID, uniform GpuMeshPassParams *pParams)
@@ -107,5 +116,9 @@ void shadeMain(uint2 pixel : SV_DispatchThreadID, uniform GpuMeshPassParams *pPa
     RWTexture2D<float4> outputTexture = ResourceDescriptorHeap[pParams->outputTextureIndex];
     uint2 visibility = visibilityTexture[pixel];
     float3 color = (visibility.x == GpuInvalidCluster) ? BackgroundColor : shadeCluster(pParams, pixel, visibility);
+    if ((pParams->shadingMode == GpuShadingModeDepthPyramid) && (pParams->pyramidMipCount > 0u))
+    {
+        color = showDepthPyramid(pParams, pixel);
+    }
     outputTexture[pixel] = float4(color, 1.0f);
 }

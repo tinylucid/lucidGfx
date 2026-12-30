@@ -86,19 +86,21 @@
 
 * \[x\] **Scene Loading:** load a `.pak` with thousands of instances. Culling is one dispatch over a fixed list of `GpuCullTask`s (64 clusters of one instance each) and rejects whole instances outside the view first. Alpha-masked and blended materials are drawn as opaque until textures exist.
 
-* \[ \] **Two-Pass Reverse-Z HZB Culling:** (the Phase 1 visibility buffer is laid out for this: both phases append to one `GpuVisibleCluster` list, so indices stay unique, and each phase has its own `GpuClusterDrawArgs` with a `firstCluster` offset)
+* \[x\] **Two-Pass Reverse-Z HZB Culling:** both phases append to one `GpuVisibleCluster` list, so indices stay unique, and each phase has its own `GpuClusterDrawArgs` with a `firstCluster` offset.
 
-  1. Pass 1 (Compute): LOD traverse + frustum/prev-HZB cull $\rightarrow$ `draw_list_p1` & `retest_list`.
+  1. Pass 1 (Compute): LOD select + frustum/cone cull, then test against last frame's HZB with last frame's camera $\rightarrow$ draw list & retest list. This is only a prediction: whatever it rejects is tested again, so a wrong guess costs time but never leaves a hole.
 
-  2. Pass 2 (Mesh + Frag): Clear depth (`0.0`) & vis buffer (`0xFFFFFFFF`), `vkCmdDrawMeshTasksIndirectEXT` on `draw_list_p1`. One draw covers the whole list as a 256-wide 2D group grid, since one dimension is limited to 65535 groups.
+  2. Pass 2 (Mesh + Frag): Clear depth (`0.0`) & vis buffer (`0xFFFFFFFF`), `vkCmdDrawMeshTasksIndirectEXT` on the draw list. One draw covers the whole list as a 256-wide 2D group grid, since one dimension is limited to 65535 groups.
 
-  3. Pass 3 (Compute): Build Phase-1 min-pyramid HZB (handle non-PoT dimensions conservatively; use `VK_SAMPLER_REDUCTION_MODE_MIN`).
+  3. Pass 3 (Compute): Build the HZB (farthest depth, i.e. the minimum) in a single dispatch with our own single-channel shader inspired by AMD's FidelityFX SPD: every group reduces a `64x64` tile, and the last group to finish builds the smallest mips. The texture is padded to powers of two and reads outside the viewport repeat its edge, so each texel covers exactly 2x2 texels of the mip below at any resolution. No reduction sampler is needed. The first mip covers 4x4 pixels.
 
-  4. Pass 4 (Compute): Retest `retest_list` against Phase-1 HZB $\rightarrow$ `draw_list_p2`.
+  4. Pass 4 (Compute): Retest the retest list against the new HZB $\rightarrow$ second part of the draw list.
 
-  5. Pass 5 (Mesh + Frag): `LOAD_OP_LOAD` depth/vis buffer, draw `draw_list_p2` (no shader rebind).
+  5. Pass 5 (Mesh + Frag): `LOAD_OP_LOAD` depth/vis buffer, draw the second part.
 
-  6. Pass 6 (Compute): Rebuild final HZB from complete depth for next frame's Phase 1.
+  The next frame's Pass 1 reuses this HZB. In the Bistro, rebuilding it from the complete depth cost more than it saved, because very few clusters turn up in the second pass. Measure this again with heavier scenes, where more may turn up there.
+
+  The state that culling writes lives once in VRAM. Host-written data stays double buffered: last frame's camera is copied into the current slot instead of being read from the other one, which the CPU may already be writing.
 
 * \[ \] **Compute Forward+ Shading:**
 
@@ -148,4 +150,4 @@
 
   3. **Resolve Pass:** Screen-space compute reads `vis_buffer` and fetches cached radiance from the shading atlas.
 
-* \[ \] *(Optional RDNA 4 Optimization)*: Add a compute software rasterizer (64-bit atomics) for sub-pixel clusters to eliminate hardware 2×2 quad overshading on dense Caldera geometry, and upgrade the HZB builder to AMD Single Pass Downsampler (SPD).
+* \[ \] *(Optional RDNA 4 Optimization)*: Add a compute software rasterizer (64-bit atomics) for sub-pixel clusters to eliminate hardware 2×2 quad overshading on dense Caldera geometry.

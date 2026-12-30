@@ -1,6 +1,7 @@
 #include "runtime/src/gfx.h"
 #include "runtime/src/stringUtil.h"
 
+#include <glm/common.hpp>
 #include <volk.h>
 
 
@@ -14,7 +15,7 @@ static constexpr u32 MaxTimelineSemaphores = 16u;
 static constexpr u32 MaxCommandPools = 16u;
 static constexpr u32 MaxPsos = 64u;
 static constexpr u32 MaxTextures = 64u;
-static constexpr u32 DescriptorsPerTexture = 2u; // Sampled, then storage.
+static constexpr u32 DescriptorsPerTexture = 1u + GfxMaxTextureMips; // Sampled, then storage for every mip.
 static constexpr u32 MaxDescriptors = MaxTextures * DescriptorsPerTexture;
 static constexpr u32 MaxDeviceExtensions = 512u;
 static constexpr u32 MaxInstanceExtensions = 128u;
@@ -45,6 +46,7 @@ static constexpr VkFormat FormatLut[static_cast<u32>(GfxFormat::Count)] =
     VK_FORMAT_D32_SFLOAT,
     VK_FORMAT_R32G32_UINT,
     VK_FORMAT_R16G16B16A16_SFLOAT,
+    VK_FORMAT_R32_SFLOAT,
     VK_FORMAT_UNDEFINED
 };
 
@@ -109,7 +111,8 @@ static constexpr GfxStageInfo StageInfoLut[] =
       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT },
     { VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT },
     { VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT, VK_ACCESS_2_HOST_WRITE_BIT },
-    { VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT }
+    { VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT },
+    { VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT }
 };
 
 struct GfxRenderView
@@ -869,7 +872,7 @@ static void transitionImageLayout(VkCommandBuffer hCmd, VkImage hImage, VkImageA
     barrier.image = hImage;
     barrier.subresourceRange.aspectMask = aspectMask;
     barrier.subresourceRange.baseMipLevel = 0u;
-    barrier.subresourceRange.levelCount = 1u;
+    barrier.subresourceRange.levelCount = VK_REMAINING_MIP_LEVELS;
     barrier.subresourceRange.baseArrayLayer = 0u;
     barrier.subresourceRange.layerCount = 1u;
 
@@ -1763,10 +1766,11 @@ static bool writeImageDescriptor(GfxDevice *pDevice, u32 descriptorIndex, VkDesc
 GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands, const GfxTextureDesc *pDesc)
 {
     if ((pDevice == nullptr) || (pCommands == nullptr) || (pDesc == nullptr) ||
-        (pDesc->extent.x == 0u) || (pDesc->extent.y == 0u))
+        (pDesc->extent.x == 0u) || (pDesc->extent.y == 0u) || (pDesc->mipCount > GfxMaxTextureMips))
     {
         return nullptr;
     }
+    const u32 mipCount = glm::max(pDesc->mipCount, 1u);
 
     GfxRenderView *pTexture = nullptr;
     for (u32 i = 0u; i < MaxTextures; i += 1u)
@@ -1795,7 +1799,7 @@ GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands,
     imageInfo.extent.width = pDesc->extent.x;
     imageInfo.extent.height = pDesc->extent.y;
     imageInfo.extent.depth = 1u;
-    imageInfo.mipLevels = 1u;
+    imageInfo.mipLevels = mipCount;
     imageInfo.arrayLayers = 1u;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -1837,13 +1841,20 @@ GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands,
     bool ok = vkCreateImageView(pDevice->hDevice, &viewInfo, nullptr, &pTexture->hImageView) == VK_SUCCESS;
     if ((pDesc->usage & GfxTextureUsageSampled) != 0u)
     {
+        VkImageViewCreateInfo sampledInfo = viewInfo;
+        sampledInfo.subresourceRange.levelCount = mipCount;
         ok = ok && writeImageDescriptor(pDevice, gfxGetSampledIndex(pTexture), VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                                        &viewInfo);
+                                        &sampledInfo);
     }
     if ((pDesc->usage & GfxTextureUsageStorage) != 0u)
     {
-        ok = ok && writeImageDescriptor(pDevice, gfxGetStorageIndex(pTexture), VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                        &viewInfo);
+        for (u32 mip = 0u; mip < mipCount; mip += 1u)
+        {
+            VkImageViewCreateInfo storageInfo = viewInfo;
+            storageInfo.subresourceRange.baseMipLevel = mip;
+            ok = ok && writeImageDescriptor(pDevice, gfxGetStorageIndex(pTexture, mip),
+                                            VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &storageInfo);
+        }
     }
     if (!ok)
     {
@@ -1895,9 +1906,9 @@ u32 gfxGetSampledIndex(const GfxRenderView *pTexture)
     return static_cast<u32>(poolIndex) * DescriptorsPerTexture;
 }
 
-u32 gfxGetStorageIndex(const GfxRenderView *pTexture)
+u32 gfxGetStorageIndex(const GfxRenderView *pTexture, u32 mip)
 {
-    return gfxGetSampledIndex(pTexture) + 1u;
+    return gfxGetSampledIndex(pTexture) + 1u + mip;
 }
 
 void gfxBarrier(GfxCommandBuffer *pCommands, u32 srcStages, u32 dstStages)
@@ -2998,4 +3009,16 @@ void gfxDispatch(GfxCommandBuffer *pCommands, u64 rootAddress, glm::uvec3 groupC
 
     pushRootAddress(pCommands, rootAddress);
     vkCmdDispatch(pCommands->hCommandBuffer, groupCount.x, groupCount.y, groupCount.z);
+}
+
+void gfxDispatchIndirect(GfxCommandBuffer *pCommands, u64 rootAddress, const GfxGpuHeap *pArgsHeap,
+                         u64 argsOffsetBytes)
+{
+    if ((pCommands == nullptr) || (pArgsHeap == nullptr) || (pArgsHeap->pOwner == nullptr))
+    {
+        return;
+    }
+
+    pushRootAddress(pCommands, rootAddress);
+    vkCmdDispatchIndirect(pCommands->hCommandBuffer, pArgsHeap->pOwner->hBuffer, argsOffsetBytes);
 }

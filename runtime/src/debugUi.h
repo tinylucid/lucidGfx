@@ -10,7 +10,7 @@
 constexpr u32 DebugUiFrameSlots = 2u;
 constexpr u32 DebugUiMaxTextures = 8u;
 constexpr u32 DebugUiHistoryLength = 512u;
-constexpr u32 DebugUiMaxPasses = 8u;
+constexpr u32 DebugUiMaxPasses = 12u;
 constexpr u32 DebugUiHeapSizeClassCount = 22u;
 
 struct ImGuiContext;
@@ -48,6 +48,8 @@ struct DebugUiStats
     u32 passCount; // At most DebugUiMaxPasses are shown.
     u32 visibleClusterCount;
     u32 totalClusterCount; // Of all LODs.
+    u32 secondPhaseClusterCount;
+    u32 occludedClusterCount;
     u32 renderedTriangleCount;
     u64 sourceTriangleCount;
     u32 lodLevelCount;
@@ -61,6 +63,9 @@ struct DebugUiSettings
     u32 shadingMode; // GpuShadingMode*
     f32 lodErrorPixels;
     u32 presentMode;
+    u32 debugPyramidMip;
+    bool isOcclusionEnabled;
+    bool isCullingFrozen;
     bool isTurntableEnabled;
     bool isCameraResetRequested;
 };

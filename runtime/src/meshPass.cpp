@@ -3,17 +3,24 @@
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
+#include <glm/gtc/round.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/matrix.hpp>
 
 
 static constexpr GfxFormat VisibilityFormat = GfxFormat::Rg32Uint;
 static constexpr GfxFormat ColorFormat = GfxFormat::Rgba16Float;
+static constexpr GfxFormat PyramidFormat = GfxFormat::R32Float;
+static constexpr u32 MaxPyramidViewSize = GpuPyramidTileSize * GpuPyramidMaxTilesPerAxis;
 
+static_assert(GpuPyramidMaxMips <= GfxMaxTextureMips, "The depth pyramid needs more mips than textures can have.");
+
+// Written by the host once per frame. cullingState is the initial state, which the final one replaces for readback.
 struct FrameConstants
 {
-    GpuMeshPassParams params;
-    GpuClusterDrawArgs drawArgs;
+    GpuMeshPassParams params[GpuCullPhaseCount];
+    GpuDepthPyramidParams pyramidParams;
+    GpuCullingState cullingState;
     GpuInstanceData instances[MeshPassMaxInstances];
 };
 
@@ -29,12 +36,19 @@ static bool validateMeshHeader(const AssetMeshHeader &header, u64 fileSizeBytes)
 static bool isSectionValid(const AssetBlobHeader &blob, u64 offsetBytes, u64 count, u64 strideBytes);
 static bool uploadGeometry(MeshPass *pPass, const GfxGpuHeap *pStagingHeap, u64 offsetBytes, u64 sizeBytes);
 static void destroyTargets(MeshPass *pPass);
-static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc);
+static bool createDepthPyramid(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent);
+static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, bool usesPyramid);
+static void writePyramidParams(const MeshPass &pass, const GfxGpuHeap &frameHeap, FrameConstants *pConstants);
+static GpuCullingState makeInitialCullingState();
+static GpuOcclusionView makeOcclusionView(const glm::mat4 &relativeToClip);
 static void writeViewParams(const MeshPass &pass, const MeshPassDrawDesc &desc, GpuMeshPassParams *pOutParams);
 static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassInstance &instance,
                                      const glm::dvec3 &cameraPosition);
 static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
-static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, GfxLoadOp loadOp);
+static void retestClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
+static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, u32 phase);
+static void buildDepthPyramid(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
+static u64 getParamsAddress(const MeshPass &pass, u32 frameSlot, u32 phase);
 static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
 static const AssetMeshHeader *asMeshHeader(const u8 *pBytes);
 static FrameConstants *asFrameConstants(u8 *pBytes);
@@ -66,8 +80,14 @@ bool meshPassCreate(GfxDevice *pDevice, Arena *pArena, const MeshPassShaders *pS
                                                     GfxMemoryType::GpuOnly);
     pOutPass->cullTaskHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuCullTask) * MeshPassMaxCullTasks,
                                               GfxMemoryType::CpuVisible);
+    pOutPass->retestClusterHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuRetestCluster) * MeshPassMaxVisibleClusters,
+                                                   GfxMemoryType::GpuOnly);
+    pOutPass->cullingStateHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuCullingState), GfxMemoryType::GpuOnly);
+    pOutPass->pyramidTileHeap = gfxCreateGpuHeap(
+        pDevice, sizeof(u32) * GpuPyramidMaxTilesPerAxis * GpuPyramidMaxTilesPerAxis, GfxMemoryType::GpuOnly);
     ok = ok && (pOutPass->meshDataHeap.pCpu != nullptr) && (pOutPass->visibleClusterHeap.gpuAddress != 0u) &&
-         (pOutPass->cullTaskHeap.pCpu != nullptr);
+         (pOutPass->cullTaskHeap.pCpu != nullptr) && (pOutPass->retestClusterHeap.gpuAddress != 0u) &&
+         (pOutPass->cullingStateHeap.gpuAddress != 0u) && (pOutPass->pyramidTileHeap.gpuAddress != 0u);
     for (u32 i = 0u; i < MeshPassFrameSlots; i += 1u)
     {
         pOutPass->frameHeaps[i] = gfxCreateGpuHeap(pDevice, sizeof(FrameConstants), GfxMemoryType::CpuVisible);
@@ -97,9 +117,12 @@ static bool createPsos(GfxDevice *pDevice, const MeshPassShaders &shaders, MeshP
 
     MeshPassPsos psos{};
     psos.pClusterCull = gfxCreateComputePso(pDevice, &shaders.clusterCull);
+    psos.pClusterRetest = gfxCreateComputePso(pDevice, &shaders.clusterRetest);
+    psos.pDepthPyramid = gfxCreateComputePso(pDevice, &shaders.depthPyramid);
     psos.pVisibility = gfxCreateGraphicsPso(pDevice, &visibilityDesc);
     psos.pShade = gfxCreateComputePso(pDevice, &shaders.visibilityShade);
-    if ((psos.pClusterCull == nullptr) || (psos.pVisibility == nullptr) || (psos.pShade == nullptr))
+    if ((psos.pClusterCull == nullptr) || (psos.pClusterRetest == nullptr) || (psos.pDepthPyramid == nullptr) ||
+        (psos.pVisibility == nullptr) || (psos.pShade == nullptr))
     {
         destroyPsos(&psos);
         return false;
@@ -112,6 +135,8 @@ static bool createPsos(GfxDevice *pDevice, const MeshPassShaders &shaders, MeshP
 static void destroyPsos(MeshPassPsos *pPsos)
 {
     gfxDestroyPso(pPsos->pClusterCull);
+    gfxDestroyPso(pPsos->pClusterRetest);
+    gfxDestroyPso(pPsos->pDepthPyramid);
     gfxDestroyPso(pPsos->pVisibility);
     gfxDestroyPso(pPsos->pShade);
     *pPsos = MeshPassPsos{};
@@ -138,6 +163,9 @@ void meshPassDestroy(MeshPass *pPass)
     {
         gfxDestroyGpuHeap(&pPass->frameHeaps[i]);
     }
+    gfxDestroyGpuHeap(&pPass->pyramidTileHeap);
+    gfxDestroyGpuHeap(&pPass->cullingStateHeap);
+    gfxDestroyGpuHeap(&pPass->retestClusterHeap);
     gfxDestroyGpuHeap(&pPass->visibleClusterHeap);
     gfxDestroyGpuHeap(&pPass->cullTaskHeap);
     gfxDestroyGpuHeap(&pPass->meshDataHeap);
@@ -464,6 +492,7 @@ bool meshPassSetInstances(MeshPass *pPass, const MeshPassInstance *pInstances, u
         totals.lodLevelCount = glm::max(totals.lodLevelCount, mesh.lodLevelCount);
     }
 
+    pPass->pyramidView.isValid = false;
     pPass->totals = totals;
     pPass->instanceCount = instanceCount;
     pPass->cullTaskCount = taskCount;
@@ -503,7 +532,7 @@ bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 ext
     visibilityDesc.usage = GfxTextureUsageColorTarget | GfxTextureUsageSampled;
     pPass->pVisibilityTarget = gfxCreateTexture(pPass->pDevice, pCommands, &visibilityDesc);
 
-    // Sampled so that the depth pyramid for occlusion culling can be built from it.
+    // Sampled to build the depth pyramid from it.
     GfxTextureDesc depthDesc{};
     depthDesc.format = GfxFormat::D32Float;
     depthDesc.extent = extent;
@@ -516,7 +545,8 @@ bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 ext
     colorDesc.usage = GfxTextureUsageStorage | GfxTextureUsageBlitSource;
     pPass->pColorTarget = gfxCreateTexture(pPass->pDevice, pCommands, &colorDesc);
 
-    if ((pPass->pVisibilityTarget == nullptr) || (pPass->pDepthTarget == nullptr) || (pPass->pColorTarget == nullptr))
+    if ((pPass->pVisibilityTarget == nullptr) || (pPass->pDepthTarget == nullptr) ||
+        (pPass->pColorTarget == nullptr) || !createDepthPyramid(pPass, pCommands, extent))
     {
         platformLogError("Failed to create the mesh pass render targets.");
         destroyTargets(pPass);
@@ -526,8 +556,39 @@ bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 ext
     return true;
 }
 
+// Every texel covers exactly 2x2 texels of the mip below, because rounding up to powers of two leaves no remainder.
+static bool createDepthPyramid(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent)
+{
+    if ((extent.x > MaxPyramidViewSize) || (extent.y > MaxPyramidViewSize))
+    {
+        platformLogInfo("The window is too large for occlusion culling.");
+        return true;
+    }
+
+    const u32 firstTexelSize = 1u << GpuPyramidFirstShift;
+    const glm::uvec2 pyramidExtent = glm::ceilPowerOfTwo((extent + (firstTexelSize - 1u)) / firstTexelSize);
+    u32 mipCount = 1u;
+    while ((glm::max(pyramidExtent.x, pyramidExtent.y) >> mipCount) > 0u)
+    {
+        mipCount += 1u;
+    }
+
+    GfxTextureDesc pyramidDesc{};
+    pyramidDesc.format = PyramidFormat;
+    pyramidDesc.extent = pyramidExtent;
+    pyramidDesc.mipCount = mipCount;
+    pyramidDesc.usage = GfxTextureUsageSampled | GfxTextureUsageStorage;
+    pPass->pDepthPyramid = gfxCreateTexture(pPass->pDevice, pCommands, &pyramidDesc);
+    pPass->pyramidMipCount = mipCount;
+    return pPass->pDepthPyramid != nullptr;
+}
+
 static void destroyTargets(MeshPass *pPass)
 {
+    gfxDestroyTexture(pPass->pDepthPyramid);
+    pPass->pDepthPyramid = nullptr;
+    pPass->pyramidMipCount = 0u;
+    pPass->pyramidView.isValid = false;
     gfxDestroyTexture(pPass->pVisibilityTarget);
     gfxDestroyTexture(pPass->pDepthTarget);
     gfxDestroyTexture(pPass->pColorTarget);
@@ -545,21 +606,62 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands
         return nullptr;
     }
 
-    writeFrameConstants(pPass, *pDesc);
-    cullClusters(*pPass, pCommands, pDesc->frameSlot);
-    gfxWriteTimestamp(pCommands, pDesc->frameSlot, pDesc->firstTimestamp);
+    // While culling is frozen, the lists and draw arguments of the last frame stay in VRAM and are drawn again.
+    const bool isFrozen = pDesc->isCullingFrozen;
+    const bool usesPyramid = pDesc->isOcclusionEnabled && !isFrozen && (pPass->pDepthPyramid != nullptr);
+    const u32 slot = pDesc->frameSlot;
+    const u64 stateOffset = offsetof(FrameConstants, cullingState);
+    writeFrameConstants(pPass, *pDesc, usesPyramid);
+    if (!isFrozen)
+    {
+        gfxCopyGpuHeap(pCommands, &pPass->cullingStateHeap, 0u, &pPass->frameHeaps[slot], stateOffset,
+                       sizeof(GpuCullingState));
+        cullClusters(*pPass, pCommands, slot);
+    }
+    gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp);
+
     gfxBarrier(pCommands, GfxStageCompute, GfxStageIndirect | GfxStageGeometry | GfxStageCompute);
-    drawVisibility(*pPass, pCommands, pDesc->frameSlot, GfxLoadOp::Clear);
-    gfxWriteTimestamp(pCommands, pDesc->frameSlot, pDesc->firstTimestamp + 1u);
-    gfxBarrier(pCommands, GfxStageRaster, GfxStageCompute);
-    shadeVisibility(*pPass, pCommands, pDesc->frameSlot);
-    gfxWriteTimestamp(pCommands, pDesc->frameSlot, pDesc->firstTimestamp + 2u);
-    gfxBarrier(pCommands, GfxStageCompute, GfxStageBlit | GfxStageHost);
+    drawVisibility(*pPass, pCommands, slot, 0u);
+    gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp + 1u);
+
+    gfxBarrier(pCommands, GfxStageRaster, GfxStageCompute | GfxStageRaster);
+    if (usesPyramid)
+    {
+        buildDepthPyramid(*pPass, pCommands, slot);
+    }
+    gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp + 2u);
+    if (usesPyramid)
+    {
+        gfxBarrier(pCommands, GfxStageCompute, GfxStageCompute);
+        retestClusters(*pPass, pCommands, slot);
+    }
+    gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp + 3u);
+
+    if (usesPyramid || isFrozen)
+    {
+        gfxBarrier(pCommands, GfxStageCompute,
+                   GfxStageIndirect | GfxStageGeometry | GfxStageRaster | GfxStageCompute);
+        drawVisibility(*pPass, pCommands, slot, 1u);
+        gfxBarrier(pCommands, GfxStageRaster, GfxStageCompute);
+    }
+    gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp + 4u);
+
+    shadeVisibility(*pPass, pCommands, slot);
+    gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp + 5u);
+
+    gfxBarrier(pCommands, GfxStageCompute, GfxStageBlit | GfxStageCopy);
+    gfxCopyGpuHeap(pCommands, &pPass->frameHeaps[slot], stateOffset, &pPass->cullingStateHeap, 0u,
+                   sizeof(GpuCullingState));
+    gfxBarrier(pCommands, GfxStageCopy, GfxStageHost);
+
+    pPass->pyramidView.view = makeOcclusionView(pDesc->relativeToClip);
+    pPass->pyramidView.cameraPosition = pDesc->cameraPosition;
+    pPass->pyramidView.isValid = usesPyramid;
     return pPass->pColorTarget;
 }
 
 // The frame heap is write-combined, so it is only written: reading anything back stalls for microseconds.
-static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc)
+static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, bool usesPyramid)
 {
     const GfxGpuHeap &frameHeap = pPass->frameHeaps[desc.frameSlot];
     FrameConstants *pConstants = asFrameConstants(frameHeap.pCpu);
@@ -569,21 +671,81 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc)
         pConstants->instances[i] = buildInstance(pPass->pMeshes[instance.meshIndex], instance, desc.cameraPosition);
     }
 
-    GpuClusterDrawArgs drawArgs{};
-    drawArgs.groupCountX = GpuClusterGridWidth;
-    drawArgs.groupCountZ = 1u;
-    pConstants->drawArgs = drawArgs;
+    pConstants->cullingState = makeInitialCullingState();
 
     GpuMeshPassParams params{};
     params.instancesBda = frameHeap.gpuAddress + offsetof(FrameConstants, instances);
     params.visibleClustersBda = pPass->visibleClusterHeap.gpuAddress;
-    params.drawArgsBda = frameHeap.gpuAddress + offsetof(FrameConstants, drawArgs);
     params.shadingMode = desc.shadingMode;
     params.visibilityTextureIndex = gfxGetSampledIndex(pPass->pVisibilityTarget);
-    params.outputTextureIndex = gfxGetStorageIndex(pPass->pColorTarget);
+    params.outputTextureIndex = gfxGetStorageIndex(pPass->pColorTarget, 0u);
     params.cullTasksBda = pPass->cullTaskHeap.gpuAddress;
+    params.cullingStateBda = pPass->cullingStateHeap.gpuAddress;
+    params.retestClustersBda = pPass->retestClusterHeap.gpuAddress;
     writeViewParams(*pPass, desc, &params);
-    pConstants->params = params;
+
+    if (usesPyramid)
+    {
+        params.pyramidTextureIndex = gfxGetSampledIndex(pPass->pDepthPyramid);
+        params.pyramidMipCount = pPass->pyramidMipCount;
+        params.debugPyramidMip = desc.debugPyramidMip;
+        params.flags = pPass->pyramidView.isValid ? GpuMeshPassFlagTestPreviousPyramid : 0u;
+        params.currentView = makeOcclusionView(desc.relativeToClip);
+        params.previousView = pPass->pyramidView.view;
+        params.previousView.cameraOffset = toGpuFloat4(
+            glm::vec4(glm::vec3(desc.cameraPosition - pPass->pyramidView.cameraPosition), 0.0f));
+        writePyramidParams(*pPass, frameHeap, pConstants);
+    }
+
+    for (u32 i = 0u; i < GpuCullPhaseCount; i += 1u)
+    {
+        params.drawArgsBda = pPass->cullingStateHeap.gpuAddress + offsetof(GpuCullingState, drawArgs) +
+                             (i * sizeof(GpuClusterDrawArgs));
+        pConstants->params[i] = params;
+    }
+}
+
+static void writePyramidParams(const MeshPass &pass, const GfxGpuHeap &frameHeap, FrameConstants *pConstants)
+{
+    const glm::uvec2 groupCount = (pass.targetExtent + (GpuPyramidTileSize - 1u)) / GpuPyramidTileSize;
+    GpuDepthPyramidParams params{};
+    params.depthTextureIndex = gfxGetSampledIndex(pass.pDepthTarget);
+    params.firstMipTextureIndex = gfxGetStorageIndex(pass.pDepthPyramid, 0u);
+    params.mipCount = pass.pyramidMipCount;
+    params.groupCount = groupCount.x * groupCount.y;
+    params.viewportWidth = pass.targetExtent.x;
+    params.viewportHeight = pass.targetExtent.y;
+    params.tileDepthsBda = pass.pyramidTileHeap.gpuAddress;
+    params.finishedGroupCountBda = pass.cullingStateHeap.gpuAddress +
+                                   offsetof(GpuCullingState, finishedPyramidGroupCount);
+    pConstants->pyramidParams = params;
+}
+
+static GpuCullingState makeInitialCullingState()
+{
+    GpuCullingState state{};
+    for (u32 i = 0u; i < GpuCullPhaseCount; i += 1u)
+    {
+        state.drawArgs[i].groupCountX = GpuClusterGridWidth;
+        state.drawArgs[i].groupCountZ = 1u;
+    }
+    state.retestGroupCountY = 1u;
+    state.retestGroupCountZ = 1u;
+    return state;
+}
+
+// Takes the camera axes and projection scales apart again. The rotation keeps lengths, and w is the distance along the
+// view direction, so the rows of x and y are scaled axes and the row of w is the view direction itself.
+static GpuOcclusionView makeOcclusionView(const glm::mat4 &relativeToClip)
+{
+    const glm::mat4 rows = glm::transpose(relativeToClip);
+    const f32 scaleX = glm::length(glm::vec3(rows[0]));
+    const f32 scaleY = glm::length(glm::vec3(rows[1]));
+    GpuOcclusionView view{};
+    view.right = toGpuFloat4(glm::vec4(glm::vec3(rows[0]) / scaleX, scaleX));
+    view.down = toGpuFloat4(glm::vec4(glm::vec3(rows[1]) / scaleY, scaleY));
+    view.forward = toGpuFloat4(glm::vec4(glm::vec3(rows[3]), rows[2].w));
+    return view;
 }
 
 static void writeViewParams(const MeshPass &pass, const MeshPassDrawDesc &desc, GpuMeshPassParams *pOutParams)
@@ -648,14 +810,40 @@ static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 
 {
     gfxBeginLabel(pCommands, "clusterCull");
     gfxBindPso(pCommands, pass.psos.pClusterCull);
-    gfxDispatch(pCommands, pass.frameHeaps[frameSlot].gpuAddress + offsetof(FrameConstants, params),
-                glm::uvec3(pass.cullTaskCount, 1u, 1u));
+    gfxDispatch(pCommands, getParamsAddress(pass, frameSlot, 0u), glm::uvec3(pass.cullTaskCount, 1u, 1u));
     gfxEndLabel(pCommands);
 }
 
-// The first culling phase of a frame clears the targets; later phases load them and add to the same image.
-static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, GfxLoadOp loadOp)
+static void retestClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
 {
+    gfxBeginLabel(pCommands, "clusterRetest");
+    gfxBindPso(pCommands, pass.psos.pClusterRetest);
+    gfxBarrier(pCommands, GfxStageCompute, GfxStageIndirect);
+    gfxDispatchIndirect(pCommands, getParamsAddress(pass, frameSlot, 1u), &pass.cullingStateHeap,
+                        offsetof(GpuCullingState, retestGroupCountX));
+    gfxEndLabel(pCommands);
+}
+
+static void buildDepthPyramid(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
+{
+    const glm::uvec2 groupCount = (pass.targetExtent + (GpuPyramidTileSize - 1u)) / GpuPyramidTileSize;
+    gfxBeginLabel(pCommands, "depthPyramid");
+    gfxBindPso(pCommands, pass.psos.pDepthPyramid);
+    gfxDispatch(pCommands, pass.frameHeaps[frameSlot].gpuAddress + offsetof(FrameConstants, pyramidParams),
+                glm::uvec3(groupCount, 1u));
+    gfxEndLabel(pCommands);
+}
+
+static u64 getParamsAddress(const MeshPass &pass, u32 frameSlot, u32 phase)
+{
+    return pass.frameHeaps[frameSlot].gpuAddress + offsetof(FrameConstants, params) +
+           (phase * sizeof(GpuMeshPassParams));
+}
+
+// The first culling phase of a frame clears the targets; later phases load them and add to the same image.
+static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, u32 phase)
+{
+    const GfxLoadOp loadOp = (phase == 0u) ? GfxLoadOp::Clear : GfxLoadOp::Load;
     GfxColorAttachment visibilityAttachment{};
     visibilityAttachment.pRenderView = pass.pVisibilityTarget;
     visibilityAttachment.load = loadOp;
@@ -673,12 +861,11 @@ static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u3
     renderingDesc.colorCount = 1u;
     renderingDesc.pDepth = &depthAttachment;
 
-    const GfxGpuHeap &frameHeap = pass.frameHeaps[frameSlot];
     gfxBeginLabel(pCommands, "visibility");
     gfxBeginRendering(pCommands, &renderingDesc);
     gfxBindPso(pCommands, pass.psos.pVisibility);
-    gfxDrawMeshTasksIndirect(pCommands, frameHeap.gpuAddress + offsetof(FrameConstants, params), &frameHeap,
-                             offsetof(FrameConstants, drawArgs));
+    gfxDrawMeshTasksIndirect(pCommands, getParamsAddress(pass, frameSlot, phase), &pass.cullingStateHeap,
+                             offsetof(GpuCullingState, drawArgs) + (phase * sizeof(GpuClusterDrawArgs)));
     gfxEndRendering(pCommands);
     gfxEndLabel(pCommands);
 }
@@ -688,8 +875,7 @@ static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u
     const glm::uvec2 tileCount = (pass.targetExtent + (GpuShadeTileSize - 1u)) / GpuShadeTileSize;
     gfxBeginLabel(pCommands, "visibilityShade");
     gfxBindPso(pCommands, pass.psos.pShade);
-    gfxDispatch(pCommands, pass.frameHeaps[frameSlot].gpuAddress + offsetof(FrameConstants, params),
-                glm::uvec3(tileCount, 1u));
+    gfxDispatch(pCommands, getParamsAddress(pass, frameSlot, 0u), glm::uvec3(tileCount, 1u));
     gfxEndLabel(pCommands);
 }
 
@@ -700,10 +886,12 @@ MeshPassCounters meshPassReadCounters(const MeshPass *pPass, u32 frameSlot)
         return MeshPassCounters{};
     }
 
-    const GpuClusterDrawArgs drawArgs = asFrameConstants(pPass->frameHeaps[frameSlot].pCpu)->drawArgs;
+    const GpuCullingState state = asFrameConstants(pPass->frameHeaps[frameSlot].pCpu)->cullingState;
     MeshPassCounters counters{};
-    counters.clusterCount = drawArgs.clusterCount;
-    counters.triangleCount = drawArgs.triangleCount;
+    counters.clusterCount = state.drawArgs[0].clusterCount + state.drawArgs[1].clusterCount;
+    counters.triangleCount = state.drawArgs[0].triangleCount + state.drawArgs[1].triangleCount;
+    counters.secondPhaseClusterCount = state.drawArgs[1].clusterCount;
+    counters.occludedClusterCount = state.retestClusterCount - state.drawArgs[1].clusterCount;
     return counters;
 }
 
