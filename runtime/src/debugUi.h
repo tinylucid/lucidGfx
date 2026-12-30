@@ -65,7 +65,8 @@ struct DebugUiSettings
     bool isCameraResetRequested;
 };
 
-// Power-of-two size classes on top of one block of the runtime arena. ImGui stops allocating once its buffers have grown.
+// Power-of-two size classes on top of one block of the runtime arena. ImGui stops allocating once its buffers have
+// grown.
 struct DebugUiHeap
 {
     u8 *pBytes;

@@ -24,13 +24,18 @@ struct OrbitBasis
 static void dragCamera(OrbitCamera *pCamera, const OrbitCameraLens &lens, glm::vec2 pointerDelta, bool isPan);
 static OrbitBasis getBasis(const OrbitCamera &camera);
 
+OrbitCamera orbitCameraLookFrom(const glm::dvec3 &position, const glm::vec3 &backward, f32 zoom, f32 fitDistance)
+{
+    OrbitCamera camera{};
+    camera.yaw = glm::mod(glm::atan(backward.x, backward.z), glm::two_pi<f32>());
+    camera.pitch = glm::clamp(glm::asin(glm::clamp(backward.y, -1.0f, 1.0f)), -MaxPitch, MaxPitch);
+    camera.zoom = glm::clamp(zoom, MinZoom, MaxZoom);
+    camera.target = position - glm::dvec3(getBasis(camera).backward * (fitDistance * camera.zoom));
+    return camera;
+}
+
 void orbitCameraUpdate(OrbitCamera *pCamera, const OrbitCameraLens &lens, const OrbitCameraInput &input)
 {
-    if (input.resetPressed)
-    {
-        *pCamera = OrbitCamera{};
-    }
-
     const bool isDragging = input.rotateHeld || input.panHeld;
     if (isDragging && pCamera->isDragging)
     {
@@ -40,7 +45,14 @@ void orbitCameraUpdate(OrbitCamera *pCamera, const OrbitCameraLens &lens, const 
     pCamera->lastPointerPos = input.pointerPos;
 
     // An exponential step makes every notch feel the same at any distance.
-    pCamera->zoom = glm::clamp(pCamera->zoom * glm::exp(input.scrollDelta * ZoomPerScrollUnit), MinZoom, MaxZoom);
+    const f32 zoom = pCamera->zoom * glm::exp(input.scrollDelta * ZoomPerScrollUnit);
+    if (lens.canPassTarget && (zoom < MinZoom))
+    {
+        // MinZoom would otherwise be a wall in the middle of a large scene.
+        const f32 distance = (MinZoom - zoom) * lens.fitDistance;
+        pCamera->target -= glm::dvec3(getBasis(*pCamera).backward * distance);
+    }
+    pCamera->zoom = glm::clamp(zoom, MinZoom, MaxZoom);
     pCamera->isUserControlled = pCamera->isUserControlled || isDragging || (input.scrollDelta != 0.0f);
 }
 

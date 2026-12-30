@@ -31,11 +31,12 @@ static constexpr const char *DefaultMeshPaths[] = { "cooked/nymph.meshbin" };
 static constexpr f32 VerticalFovRadians = 0.7f;
 static constexpr f64 TurntableRadiansPerSecond = 0.4;
 static constexpr f32 DefaultLodErrorPixels = 1.0f;
+static constexpr f32 SceneCameraZoom = 0.05f; // Distance to the orbit target, relative to the size of the scene.
 
 static_assert(FramesInFlight <= MeshPassFrameSlots, "MeshPassFrameSlots must cover FramesInFlight.");
 static_assert(FramesInFlight <= GfxTimestampSlots, "GfxTimestampSlots must cover FramesInFlight.");
 static_assert(FramesInFlight <= DebugUiFrameSlots, "DebugUiFrameSlots must cover FramesInFlight.");
-static_assert(MeshPassMaxMeshes <= MeshPassMaxInstances, "Every mesh must fit as an instance.");
+static_assert(MeshPassMaxFiles <= MeshPassMaxInstances, "Every .meshbin must fit as an instance.");
 
 #if defined(LUCID_DEBUG)
 static_assert(FramesInFlight <= DebugOverlayFrameSlots, "DebugOverlayFrameSlots must cover FramesInFlight.");
@@ -183,8 +184,11 @@ struct App
     bool hasMesh = false;
 
     OrbitCamera camera{};
+    OrbitCamera startCamera{}; // Restored by a reset.
     OrbitCameraLens cameraLens{};
-    MeshPassInstance meshInstances[MeshPassMaxInstances]{};
+    MeshPassInstance *pMeshInstances = nullptr; // MeshPassMaxInstances elements.
+    MeshPassScene scene{};
+    bool hasScene = false; // A .pak with a fixed layout instead of single meshes side by side.
     f64 turntableAngle = 0.0;
     u32 shadingMode = GpuShadingModeLit;
     f32 lodErrorPixels = DefaultLodErrorPixels;
@@ -207,6 +211,8 @@ static bool createApp(App *pApp, const MeshList &meshList);
 static bool createPsos(App *pApp, const MeshList &meshList);
 static GfxPso *createTrianglePso(GfxDevice *pDevice, Arena *pArena);
 static bool createMeshPass(App *pApp, const MeshList &meshList, Arena *pArena);
+static bool loadMeshes(App *pApp, const MeshList &meshList);
+static void placeSceneCamera(App *pApp);
 static bool createDebugUi(App *pApp, Arena *pArena);
 static bool loadShaders(ShaderSet shaderSet, Arena *pArena, LoadedShaders *pOutShaders);
 static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders);
@@ -220,6 +226,7 @@ static void updatePaceMode(App *pApp);
 static void setPaceMode(App *pApp, FramePaceMode mode);
 static void updateScene(App *pApp);
 static f32 layoutMeshes(App *pApp, f32 aspect);
+static f32 fitSphere(f32 radius);
 static GfxResult renderFrame(App *pApp, bool *pOutPresented);
 static bool resizeMeshPass(App *pApp, GfxCommandBuffer *pCommands, glm::uvec2 extent);
 static void waitForSubmittedFrames(const App *pApp);
@@ -373,22 +380,15 @@ static bool createMeshPass(App *pApp, const MeshList &meshList, Arena *pArena)
     }
 
     const MeshPassShaders meshPassShaders = toMeshPassShaders(shaders);
-    if (!meshPassCreate(pApp->pDevice, &meshPassShaders, &pApp->meshPass))
+    pApp->pMeshInstances = static_cast<MeshPassInstance*>(
+        arenaAlloc(&pApp->arena, sizeof(MeshPassInstance) * MeshPassMaxInstances, alignof(MeshPassInstance)));
+    if ((pApp->pMeshInstances == nullptr) ||
+        !meshPassCreate(pApp->pDevice, &pApp->arena, &meshPassShaders, &pApp->meshPass))
     {
         return false;
     }
 
-    for (u32 i = 0u; i < meshList.count; i += 1u)
-    {
-        if (!meshPassAddMesh(&pApp->meshPass, meshList.ppPaths[i]))
-        {
-            char message[MaxPathBytes];
-            stringConcatBounded(message, sizeof(message), "Skipping mesh ", meshList.ppPaths[i]);
-            platformLogError(message);
-        }
-    }
-
-    if (pApp->meshPass.meshCount == 0u)
+    if (!loadMeshes(pApp, meshList))
     {
         meshPassDestroy(&pApp->meshPass);
         return false;
@@ -396,11 +396,77 @@ static bool createMeshPass(App *pApp, const MeshList &meshList, Arena *pArena)
     return true;
 }
 
+// Loads either one .pak scene or any number of single meshes.
+static bool loadMeshes(App *pApp, const MeshList &meshList)
+{
+    u32 instanceCount = 0u;
+    for (u32 i = 0u; i < meshList.count; i += 1u)
+    {
+        const char *pPath = meshList.ppPaths[i];
+        bool isLoaded = false;
+        if (stringEndsWith(pPath, ".pak"))
+        {
+            if (meshList.count == 1u)
+            {
+                isLoaded = meshPassAddScene(&pApp->meshPass, pPath, pApp->pMeshInstances, &instanceCount,
+                                            &pApp->scene);
+            }
+            else
+            {
+                platformLogError("A .pak must be the only file.");
+            }
+            pApp->hasScene = isLoaded;
+        }
+        else if (meshPassAddMesh(&pApp->meshPass, pPath))
+        {
+            MeshPassInstance instance{};
+            instance.rotation = glm::mat3(1.0f);
+            instance.scale = 1.0f;
+            instance.meshIndex = instanceCount;
+            pApp->pMeshInstances[instanceCount] = instance;
+            instanceCount += 1u;
+            isLoaded = true;
+        }
+
+        if (!isLoaded)
+        {
+            char message[MaxPathBytes];
+            stringConcatBounded(message, sizeof(message), "Skipping mesh ", pPath);
+            platformLogError(message);
+        }
+    }
+
+    if ((instanceCount == 0u) || !meshPassSetInstances(&pApp->meshPass, pApp->pMeshInstances, instanceCount))
+    {
+        return false;
+    }
+    if (pApp->hasScene)
+    {
+        placeSceneCamera(pApp);
+    }
+    return true;
+}
+
+// Starts at the camera of the scene, or outside of it if there is none.
+static void placeSceneCamera(App *pApp)
+{
+    const MeshPassScene &scene = pApp->scene;
+    pApp->startCamera.target = scene.boundsCenter;
+    if (scene.hasCamera)
+    {
+        pApp->startCamera = orbitCameraLookFrom(scene.cameraPosition, scene.cameraBackward, SceneCameraZoom,
+                                                fitSphere(scene.boundsRadius));
+        pApp->startCamera.isUserControlled = true;
+    }
+    pApp->camera = pApp->startCamera;
+}
+
 static bool createDebugUi(App *pApp, Arena *pArena)
 {
     LoadedShaders shaders{};
     return loadShaders(ShaderSet::DebugUi, pArena, &shaders) &&
-           debugUiCreate(pApp->pDevice, &pApp->arena, &shaders.stages[0], &shaders.stages[1], SwapchainFormat, &pApp->debugUi);
+           debugUiCreate(pApp->pDevice, &pApp->arena, &shaders.stages[0], &shaders.stages[1], SwapchainFormat,
+                         &pApp->debugUi);
 }
 
 static bool loadShaders(ShaderSet shaderSet, Arena *pArena, LoadedShaders *pOutShaders)
@@ -534,7 +600,7 @@ static void updateDebugUi(App *pApp)
     pApp->camera.isUserControlled = !settings.isTurntableEnabled;
     if (settings.isCameraResetRequested)
     {
-        pApp->camera = OrbitCamera{};
+        pApp->camera = pApp->startCamera;
     }
     if (settings.presentMode != static_cast<u32>(pApp->paceMode))
     {
@@ -562,13 +628,9 @@ static DebugUiStats buildDebugUiStats(const App &app, DebugUiPassTime *pPassTime
     stats.passCount = FramePassCount;
     stats.visibleClusterCount = app.stats.counters.clusterCount;
     stats.renderedTriangleCount = app.stats.counters.triangleCount;
-    for (u32 i = 0u; i < app.meshPass.meshCount; i += 1u)
-    {
-        const MeshPassMesh &mesh = app.meshPass.meshes[i];
-        stats.totalClusterCount += mesh.meshletCount;
-        stats.sourceTriangleCount += mesh.sourceTriangleCount;
-        stats.lodLevelCount = glm::max(stats.lodLevelCount, mesh.lodLevelCount);
-    }
+    stats.totalClusterCount = app.meshPass.totals.clusterCount;
+    stats.sourceTriangleCount = app.meshPass.totals.sourceTriangleCount;
+    stats.lodLevelCount = app.meshPass.totals.lodLevelCount;
     stats.ppPresentModeNames = PresentModeNames;
     stats.presentModeCount = ARRAY_COUNT(PresentModeNames);
     return stats;
@@ -605,14 +667,20 @@ static void updateScene(App *pApp)
 
     if (!pApp->camera.isUserControlled)
     {
-        pApp->turntableAngle = glm::mod(pApp->turntableAngle + (deltaSeconds * TurntableRadiansPerSecond),
-                                        glm::two_pi<f64>());
+        const f64 angleDelta = deltaSeconds * TurntableRadiansPerSecond;
+        pApp->turntableAngle = glm::mod(pApp->turntableAngle + angleDelta, glm::two_pi<f64>());
+        if (pApp->hasScene)
+        {
+            pApp->camera.yaw = glm::mod(pApp->camera.yaw + static_cast<f32>(angleDelta), glm::two_pi<f32>());
+        }
     }
 
     const glm::vec2 viewExtent = glm::vec2(extent);
     pApp->cameraLens.verticalFov = VerticalFovRadians;
     pApp->cameraLens.viewExtent = viewExtent;
-    pApp->cameraLens.fitDistance = layoutMeshes(pApp, viewExtent.x / viewExtent.y);
+    pApp->cameraLens.fitDistance = pApp->hasScene ? fitSphere(pApp->scene.boundsRadius)
+                                                  : layoutMeshes(pApp, viewExtent.x / viewExtent.y);
+    pApp->cameraLens.canPassTarget = pApp->hasScene;
 
     const PlatformInputState input = platformGetInputState(&pApp->window);
     OrbitCameraInput cameraInput{};
@@ -623,7 +691,10 @@ static void updateScene(App *pApp)
         cameraInput.rotateHeld = input.leftButtonDown;
         cameraInput.panHeld = input.rightButtonDown || input.middleButtonDown;
     }
-    cameraInput.resetPressed = input.cameraResetPressed;
+    if (input.cameraResetPressed)
+    {
+        pApp->camera = pApp->startCamera;
+    }
     orbitCameraUpdate(&pApp->camera, pApp->cameraLens, cameraInput);
 
     if (input.shadingModePressed)
@@ -646,7 +717,7 @@ static f32 layoutMeshes(App *pApp, f32 aspect)
     f32 totalWidth = 0.0f;
     for (u32 i = 0u; i < meshPass.meshCount; i += 1u)
     {
-        totalWidth += meshPass.meshes[i].boundsRadius * 2.0f;
+        totalWidth += meshPass.pMeshes[i].boundsRadius * 2.0f;
     }
 
     // Each bounding sphere must fit inside the horizontal and vertical field of view.
@@ -656,19 +727,24 @@ static f32 layoutMeshes(App *pApp, f32 aspect)
     f32 fitDistance = 0.0f;
     for (u32 i = 0u; i < meshPass.meshCount; i += 1u)
     {
-        const MeshPassMesh &mesh = meshPass.meshes[i];
+        const MeshPassMesh &mesh = meshPass.pMeshes[i];
         const f32 centerX = leftEdge + mesh.boundsRadius;
         leftEdge += mesh.boundsRadius * 2.0f;
         const f32 distanceX = (mesh.boundsRadius / glm::sin(halfFovX)) + (glm::abs(centerX) / glm::tan(halfFovX));
         const f32 distanceY = mesh.boundsRadius / glm::sin(halfFovY);
         fitDistance = glm::max(fitDistance, glm::max(distanceX, distanceY));
 
-        MeshPassInstance *pInstance = &pApp->meshInstances[i];
+        MeshPassInstance *pInstance = &pApp->pMeshInstances[i];
         pInstance->position = glm::dvec3(glm::vec3(centerX, 0.0f, 0.0f) - (rotation * mesh.boundsCenter));
         pInstance->rotation = rotation;
-        pInstance->meshIndex = i;
     }
     return fitDistance;
+}
+
+// Distance at which a sphere fills the height of the view.
+static f32 fitSphere(f32 radius)
+{
+    return radius / glm::sin(VerticalFovRadians * 0.5f);
 }
 
 static GfxResult renderFrame(App *pApp, bool *pOutPresented)
@@ -796,8 +872,7 @@ static void renderMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, 
     MeshPassDrawDesc drawDesc{};
     drawDesc.cameraPosition = view.position;
     drawDesc.relativeToClip = view.relativeToClip;
-    drawDesc.pInstances = pApp->meshInstances;
-    drawDesc.instanceCount = pApp->meshPass.meshCount;
+    drawDesc.pInstances = pApp->pMeshInstances;
     drawDesc.frameSlot = slotIndex;
     drawDesc.shadingMode = pApp->shadingMode;
     drawDesc.lodErrorPixels = pApp->lodErrorPixels;
@@ -1019,10 +1094,7 @@ static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotInd
     metrics.gpuFrameNs = pApp->stats.gpuFrameNs;
     metrics.frameIndex = pApp->submittedFrameCount;
     metrics.visibleClusterCount = pApp->stats.counters.clusterCount;
-    for (u32 i = 0u; i < pApp->meshPass.meshCount; i += 1u)
-    {
-        metrics.totalClusterCount += pApp->meshPass.meshes[i].meshletCount;
-    }
+    metrics.totalClusterCount = pApp->meshPass.totals.clusterCount;
     metrics.extent = extent;
     metrics.swapchainImageCount = gfxGetSwapchainImageCount(pApp->pDevice);
     metrics.pPresentMode = FramePaceLut[static_cast<u32>(pApp->paceMode)].pLabel;

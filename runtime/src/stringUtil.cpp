@@ -36,6 +36,13 @@ bool stringEquals(const char *pA, const char *pB)
     return pA[index] == pB[index];
 }
 
+bool stringEndsWith(const char *pText, const char *pSuffix)
+{
+    const usize textLength = stringLength(pText);
+    const usize suffixLength = stringLength(pSuffix);
+    return (textLength >= suffixLength) && stringEquals(pText + (textLength - suffixLength), pSuffix);
+}
+
 void stringCopyBounded(char *pDst, u32 dstCapacity, const char *pSrc)
 {
     if ((pDst == nullptr) || (dstCapacity == 0u))

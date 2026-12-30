@@ -95,17 +95,27 @@ target_compile_definitions(shadercook PRIVATE
 )
 target_compile_options(shadercook PRIVATE -Wall -Wextra)
 
-# Phase 1 CLI: .obj + meshoptimizer -> .meshbin
+# cgltf (header-only submodule)
+add_library(lucid_cgltf INTERFACE)
+target_include_directories(lucid_cgltf SYSTEM INTERFACE
+    "${CMAKE_SOURCE_DIR}/third_party/kitchen/cgltf"
+)
+
+# CLI: .obj + meshoptimizer -> .meshbin, .gltf + meshoptimizer -> .pak
 add_executable(meshcook
     meshcook/main.cpp
+    meshcook/gltfImport.cpp
+    meshcook/meshBlob.cpp
     meshcook/meshletBuild.cpp
     meshcook/objImport.cpp
+    meshcook/pakBuild.cpp
 )
 target_link_libraries(meshcook PRIVATE
     lucid_shared
     lucid_kitchen_common
     meshoptimizer
     lucid_fast_obj
+    lucid_cgltf
 )
 # clusterlod.h is a header-only library that ships with meshoptimizer's demo.
 target_include_directories(meshcook SYSTEM PRIVATE

@@ -59,9 +59,15 @@ static float3 shadeCluster(GpuMeshPassParams *pParams, uint2 pixel, uint2 visibi
         return hashColor((cluster.localClusterIndex * GpuMeshletMaxTriangles) + visibility.y);
     }
 
+    if (pParams->shadingMode == GpuShadingModeMaterialId)
+    {
+        return hashColor(cluster.materialId);
+    }
+
     GpuMeshData mesh = *cluster.groupBda;
     GpuMeshlet meshlet = mesh.meshletsBda[cluster.localClusterIndex];
-    float3x4 localToRelative = loadLocalToRelative(pParams->instancesBda[cluster.instanceId]);
+    GpuInstanceData instance = pParams->instancesBda[cluster.instanceId];
+    float3x4 localToRelative = loadLocalToRelative(instance);
     uint3 localIndices = loadMeshletTriangle(mesh, meshlet, visibility.y);
 
     RelativeVertex vertex0 = loadRelativeVertex(mesh, meshlet, localToRelative, localIndices.x);
@@ -75,6 +81,8 @@ static float3 shadeCluster(GpuMeshPassParams *pParams, uint2 pixel, uint2 visibi
     float3 barycentrics = computeBarycentrics(rayDirection, vertex0.position, vertex1.position, vertex2.position);
     float3 normal = normalize((vertex0.normal * barycentrics.x) + (vertex1.normal * barycentrics.y) +
                               (vertex2.normal * barycentrics.z));
+    bool isDoubleSided = (instance.flags & GpuInstanceFlagDoubleSided) != 0u;
+    normal = (isDoubleSided && (dot(normal, rayDirection) > 0.0f)) ? -normal : normal;
     if (pParams->shadingMode == GpuShadingModeNormal)
     {
         return (normal * 0.5f) + 0.5f;

@@ -46,9 +46,11 @@ constexpr u64 alignUp64(u64 value, u64 alignment)
 
 constexpr u32 AssetMagicShdr = 0x52444853u; // 'SHDR'
 constexpr u32 AssetMagicMesh = 0x4853454Du; // 'MESH'
+constexpr u32 AssetMagicPak = 0x4B415047u;  // 'GPAK'
 
 constexpr u32 AssetFormatVersionShdr = 2u;
 constexpr u32 AssetFormatVersionMesh = 3u;
+constexpr u32 AssetFormatVersionPak = 1u;
 
 constexpr u32 AssetDiskAlignmentBytes = 4096u;
 constexpr u32 AssetGpuAlignmentBytes = 16u;
@@ -118,6 +120,62 @@ struct alignas(16) AssetMeshHeader
 };
 
 static_assert(sizeof(AssetMeshHeader) == 128u, "AssetMeshHeader must be 128 bytes.");
+
+// AssetPakMaterial::flags bits.
+constexpr u32 AssetMaterialFlagDoubleSided = 1u << 0u;
+constexpr u32 AssetMaterialFlagAlphaMask = 1u << 1u;
+constexpr u32 AssetMaterialFlagAlphaBlend = 1u << 2u;
+
+// A complete .meshbin blob inside the pak, aligned to AssetDiskAlignmentBytes.
+struct alignas(16) AssetPakMesh
+{
+    u64 offsetBytes;
+    u64 sizeBytes;
+};
+
+static_assert(sizeof(AssetPakMesh) == 16u, "AssetPakMesh must be 16 bytes.");
+
+struct alignas(16) AssetPakMaterial
+{
+    u32 flags;
+    u32 reserved[3];
+};
+
+static_assert(sizeof(AssetPakMaterial) == 16u, "AssetPakMaterial must be 16 bytes.");
+
+// World transform: scale, then rotation, then translation.
+struct alignas(16) AssetPakInstance
+{
+    f64 position[3];
+    f32 rotation[4]; // Unit quaternion, xyzw.
+    f32 scale;
+    u32 meshIndex;
+    u32 materialIndex;
+    u32 reserved[3];
+};
+
+static_assert(sizeof(AssetPakInstance) == 64u, "AssetPakInstance must be 64 bytes.");
+
+// A scene. Offsets are relative to the start of the file.
+struct alignas(16) AssetPakHeader
+{
+    AssetBlobHeader blob;
+    u64 meshesOffsetBytes;
+    u64 materialsOffsetBytes;
+    u64 instancesOffsetBytes;
+    u64 meshBlobsOffsetBytes; // All mesh blobs are in one contiguous range from here to the end of the file.
+    u32 meshCount;
+    u32 materialCount;
+    u32 instanceCount;
+    u32 hasCamera;
+    f64 boundsCenter[3];
+    f64 cameraPosition[3];
+    f32 cameraRotation[4]; // Unit quaternion, xyzw. The camera looks along its -Z axis.
+    f32 boundsRadius;
+    u32 reserved[3];
+};
+
+static_assert(sizeof(AssetPakHeader) == 160u, "AssetPakHeader must be 160 bytes.");
 
 inline bool assetValidateBlobHeader(const AssetBlobHeader *pHeader, u32 expectedMagic, u32 expectedVersion,
                                     u32 expectedHeaderSize, u64 totalFileBytes)

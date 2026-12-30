@@ -12,6 +12,17 @@ struct IndexedMesh
     std::vector<u32> indices;
 };
 
+// Meshes, materials and their placement. An instance refers to one mesh and one material.
+struct SourceScene
+{
+    std::vector<IndexedMesh> meshes;
+    std::vector<AssetPakMaterial> materials;
+    std::vector<AssetPakInstance> instances;
+    bool hasCamera;
+    f64 cameraPosition[3];
+    f32 cameraRotation[4];
+};
+
 // Meshlets of all LODs, ordered from the finest level to the coarsest. Each LOD group is a contiguous range.
 struct MeshletMesh
 {

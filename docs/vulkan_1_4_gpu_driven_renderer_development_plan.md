@@ -76,13 +76,15 @@
 
 ### Cooker Upgrades
 
-* \[ \] Add `cgltf` ingestion to `meshcook` (preserving instancing and material IDs) plus a final pack step emitting 4 KB-aligned `geometry.pak`.
+* \[x\] Add `cgltf` ingestion to `meshcook` (preserving instancing and material IDs) plus a final pack step emitting one 4 KB-aligned `.pak` per scene. Instances have uniform scale only; other stretching is baked into copies of the mesh.
 
 * \[ \] Add `texcook` CLI (BC7/BC5/BC4 encoding + mip chain generation) packing into a separate `textures.pak` so texture edits never repack geometry.
 
 * \[ \] Build the Linux ImGui cooker dashboard inspired by [jlaumon/AssetCooker](https://github.com/jlaumon/AssetCooker): `inotify` live watching, fast startup scan (`getdents64` + `statx` + xxHash3/BLAKE3 cache), and rule-based dispatch of `meshcook`, `texcook`, and `shadercook`.
 
 ### Runtime Upgrades
+
+* \[x\] **Scene Loading:** load a `.pak` with thousands of instances. Culling is one dispatch over a fixed list of `GpuCullTask`s (64 clusters of one instance each) and rejects whole instances outside the view first. Alpha-masked and blended materials are drawn as opaque until textures exist.
 
 * \[ \] **Two-Pass Reverse-Z HZB Culling:** (the Phase 1 visibility buffer is laid out for this: both phases append to one `GpuVisibleCluster` list, so indices stay unique, and each phase has its own `GpuClusterDrawArgs` with a `firstCluster` offset)
 

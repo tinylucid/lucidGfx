@@ -13,6 +13,18 @@ struct PrimitiveOutput
     uint triangleIndex : SV_PrimitiveID;
 };
 
+// The camera is the origin, so a vertex is also the vector from the camera to the triangle.
+static bool isFacingAway(float3 position0, float3 position1, float3 position2)
+{
+    return dot(cross(position1 - position0, position2 - position0), position0) > 0.0f;
+}
+
+static float3 loadRelativePosition(GpuMeshData mesh, GpuMeshlet meshlet, float3x4 localToRelative, uint localIndex)
+{
+    GpuVertex vertex = loadMeshletVertex(mesh, meshlet, localIndex);
+    return mul(localToRelative, float4(vertex.positionX, vertex.positionY, vertex.positionZ, 1.0f));
+}
+
 // One thread per output. On an RX 9070 this is ~3% faster than 64 threads writing two triangles each.
 [shader("mesh")]
 [outputtopology("triangle")]
@@ -41,21 +53,29 @@ void meshMain(uint threadIndex : SV_GroupThreadID, uint3 groupId : SV_GroupID,
     uint triangleCount = gpuGetMeshletTriangleCount(meshlet.vertexAndTriCount);
     SetMeshOutputCounts(vertexCount, triangleCount);
 
+    GpuInstanceData instance = pParams->instancesBda[cluster.instanceId];
+    float3x4 localToRelative = loadLocalToRelative(instance);
     if (threadIndex < vertexCount)
     {
         float4x4 relativeToClip = float4x4(pParams->relativeToClip[0], pParams->relativeToClip[1],
                                            pParams->relativeToClip[2], pParams->relativeToClip[3]);
-        float3x4 localToRelative = loadLocalToRelative(pParams->instancesBda[cluster.instanceId]);
-        GpuVertex vertex = loadMeshletVertex(mesh, meshlet, threadIndex);
-        float3 localPosition = float3(vertex.positionX, vertex.positionY, vertex.positionZ);
-        float3 relativePosition = mul(localToRelative, float4(localPosition, 1.0f));
+        float3 relativePosition = loadRelativePosition(mesh, meshlet, localToRelative, threadIndex);
         vertices[threadIndex].position = mul(relativeToClip, float4(relativePosition, 1.0f));
         vertices[threadIndex].clusterIndex = clusterIndex;
     }
 
     if (threadIndex < triangleCount)
     {
-        triangles[threadIndex] = loadMeshletTriangle(mesh, meshlet, threadIndex);
+        uint3 triangle = loadMeshletTriangle(mesh, meshlet, threadIndex);
+        if ((instance.flags & GpuInstanceFlagDoubleSided) != 0u)
+        {
+            // Turning back faces around keeps them without a second pipeline that does not cull.
+            float3 position0 = loadRelativePosition(mesh, meshlet, localToRelative, triangle.x);
+            float3 position1 = loadRelativePosition(mesh, meshlet, localToRelative, triangle.y);
+            float3 position2 = loadRelativePosition(mesh, meshlet, localToRelative, triangle.z);
+            triangle = isFacingAway(position0, position1, position2) ? triangle.xzy : triangle;
+        }
+        triangles[threadIndex] = triangle;
         primitives[threadIndex].triangleIndex = threadIndex;
     }
 }

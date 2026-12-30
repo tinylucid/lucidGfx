@@ -24,6 +24,7 @@ struct OrbitCameraLens
     f32 verticalFov;
     f32 fitDistance; // Distance at which the whole scene is visible.
     glm::vec2 viewExtent;
+    bool canPassTarget; // Zooming in further than the closest distance pushes the target ahead.
 };
 
 struct OrbitCameraInput
@@ -32,7 +33,6 @@ struct OrbitCameraInput
     f32 scrollDelta;
     bool rotateHeld;
     bool panHeld;
-    bool resetPressed;
 };
 
 struct OrbitCameraView
@@ -41,5 +41,8 @@ struct OrbitCameraView
     glm::mat4 relativeToClip; // From camera-relative world space to reverse-Z clip space.
 };
 
+// The camera at a position that looks against the given direction. The target is at the given zoom distance.
+[[nodiscard]] OrbitCamera orbitCameraLookFrom(const glm::dvec3 &position, const glm::vec3 &backward, f32 zoom,
+                                              f32 fitDistance);
 void orbitCameraUpdate(OrbitCamera *pCamera, const OrbitCameraLens &lens, const OrbitCameraInput &input);
 [[nodiscard]] OrbitCameraView orbitCameraGetView(const OrbitCamera &camera, const OrbitCameraLens &lens);

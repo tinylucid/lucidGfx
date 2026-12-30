@@ -33,7 +33,8 @@ static constexpr f32 ScrollUnitsPerNotch = 15.0f;
 static constexpr f32 MaxLodErrorPixels = 32.0f;
 static constexpr f64 NanosPerMilli = 1000000.0;
 
-static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triangle ID", "Normal", "LOD Level" };
+static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triangle ID", "Normal", "LOD Level",
+                                                      "Material ID" };
 static_assert(ARRAY_COUNT(ShadingModeNames) == GpuShadingModeCount, "Every shading mode needs a name.");
 
 static_assert(sizeof(ImDrawVert) == sizeof(GpuDebugUiVertex), "GpuDebugUiVertex must match ImDrawVert.");

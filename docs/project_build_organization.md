@@ -99,7 +99,14 @@ build/all-release/bin/meshcook --input assets/objs/NYMPH.OBJ --output cooked/nym
 build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...]
 ```
 
-Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level. `V` cycles the present mode.
+Cook a glTF scene and run it. The Bistro comes from [zeux/niagara_bistro](https://github.com/zeux/niagara_bistro); its textures (2.3 GB) are not needed yet. A `.pak` must be the only argument:
+
+```bash
+build/all-release/bin/meshcook --input assets/niagara_bistro/bistro.gltf --output cooked/bistro.pak --stats
+build/all-release/bin/lucid_runtime cooked/bistro.pak
+```
+
+Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level, material id. `V` cycles the present mode.
 
 `F1` toggles the debug text (debug builds only). `F2` toggles the debug UI, a sidebar with tabs for GPU time per pass, cluster and triangle counts, LOD error threshold and modes. Drag its left edge to resize it. The UI is in every build, because release builds are the ones to profile. Both are hidden at startup.
 
@@ -149,7 +156,7 @@ Kept in-tree for reproducible offline builds and pinned versions:
 
   * `fast_obj` (Phase 1 `.obj` ingestion)
 
-  * `cgltf` (Phase 2 glTF Bistro ingestion)
+  * `cgltf` (glTF scene ingestion, pinned to a release tag)
 
   * `bc7enc_rdo` or equivalent (Phase 2 BC7/BC5/BC4 texture compression)
 

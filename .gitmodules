@@ -16,3 +16,6 @@
 [submodule "third_party/runtime/imgui"]
 	path = third_party/runtime/imgui
 	url = https://github.com/ocornut/imgui.git
+[submodule "third_party/kitchen/cgltf"]
+	path = third_party/kitchen/cgltf
+	url = https://github.com/jkuhlmann/cgltf.git

@@ -31,7 +31,11 @@ GPU_CONSTEXPR u32 GpuShadingModeMeshletId = 1u;
 GPU_CONSTEXPR u32 GpuShadingModeTriangleId = 2u;
 GPU_CONSTEXPR u32 GpuShadingModeNormal = 3u;
 GPU_CONSTEXPR u32 GpuShadingModeLodLevel = 4u;
-GPU_CONSTEXPR u32 GpuShadingModeCount = 5u;
+GPU_CONSTEXPR u32 GpuShadingModeMaterialId = 5u;
+GPU_CONSTEXPR u32 GpuShadingModeCount = 6u;
+
+// GpuInstanceData::flags bits.
+GPU_CONSTEXPR u32 GpuInstanceFlagDoubleSided = 1u << 0u;
 
 // GpuClusterLod::refinedGroupIndex of clusters that hold source triangles.
 GPU_CONSTEXPR u32 GpuInvalidLodGroup = 0xFFFFFFFFu;
@@ -149,7 +153,7 @@ struct GPU_ALIGN(16) GpuFloat4
 };
 #endif
 
-// 48 bytes: addresses of the geometry arrays of one mesh.
+// 64 bytes: addresses of the geometry arrays of one mesh and its bounding sphere in mesh space.
 struct GPU_ALIGN(16) GpuMeshData
 {
     GPU_PTR(GpuVertex) verticesBda;
@@ -158,14 +162,31 @@ struct GPU_ALIGN(16) GpuMeshData
     GPU_PTR(GpuMeshlet) meshletsBda;
     GPU_PTR(GpuClusterLod) clusterLodsBda;
     GPU_PTR(GpuLodGroup) lodGroupsBda;
+    float boundsCenterX;
+    float boundsCenterY;
+    float boundsCenterZ;
+    float boundsRadius;
 };
 
-// 64 bytes: localToRelative holds the rows of the 3x4 transform from mesh space to camera-relative world space
-// (rotation + translation only).
+// 80 bytes: localToRelative holds the rows of the 3x4 transform from mesh space to camera-relative world space
+// (uniform scale, rotation and translation only).
 struct GPU_ALIGN(16) GpuInstanceData
 {
     GpuFloat4 localToRelative[3];
     GPU_PTR(GpuMeshData) meshBda;
+    float scale;
+    u32 materialId;
+    u32 flags;
+    u32 pad0;
+    u32 pad1;
+    u32 pad2;
+};
+
+// 16 bytes: a run of up to GpuCullGroupSize meshlets of one instance, culled by one compute group.
+struct GPU_ALIGN(16) GpuCullTask
+{
+    u32 instanceId;
+    u32 firstMeshlet;
     u32 meshletCount;
     u32 pad0;
 };
@@ -183,7 +204,7 @@ struct GPU_ALIGN(16) GpuClusterDrawArgs
     u32 pad2;
 };
 
-// 256 bytes: root params shared by the visibility and shading passes, passed via BDA pointer.
+// 256 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
 struct GPU_ALIGN(16) GpuMeshPassParams
 {
     GPU_PTR(GpuInstanceData) instancesBda;
@@ -200,16 +221,7 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     u32 viewportHeight;
     float lodErrorPerDistance; // Largest LOD error to accept at distance 1, in world units.
     float nearPlaneDistance;
-    u32 pad1;
-    u32 pad2;
-};
-
-// 16 bytes: root params of one per-instance culling dispatch.
-struct GPU_ALIGN(16) GpuClusterCullParams
-{
-    GPU_PTR(GpuMeshPassParams) passParamsBda;
-    u32 instanceIndex;
-    u32 pad0;
+    GPU_PTR(GpuCullTask) cullTasksBda;
 };
 
 // 32 bytes: single GPU-driven debug text glyph or solid rectangle (glyphIndex == 0xFFFFFFFF).
@@ -267,11 +279,11 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuPassPushData) == 16u, "GpuPassPushData must be 16 bytes.");
     static_assert(sizeof(GpuClusterLod) == 8u, "GpuClusterLod must be 8 bytes.");
     static_assert(sizeof(GpuLodGroup) == 32u, "GpuLodGroup must be 32 bytes.");
-    static_assert(sizeof(GpuMeshData) == 48u, "GpuMeshData must be 48 bytes.");
-    static_assert(sizeof(GpuInstanceData) == 64u, "GpuInstanceData must be 64 bytes.");
+    static_assert(sizeof(GpuMeshData) == 64u, "GpuMeshData must be 64 bytes.");
+    static_assert(sizeof(GpuInstanceData) == 80u, "GpuInstanceData must be 80 bytes.");
     static_assert(sizeof(GpuClusterDrawArgs) == 32u, "GpuClusterDrawArgs must be 32 bytes.");
     static_assert(sizeof(GpuMeshPassParams) == 256u, "GpuMeshPassParams must be 256 bytes.");
-    static_assert(sizeof(GpuClusterCullParams) == 16u, "GpuClusterCullParams must be 16 bytes.");
+    static_assert(sizeof(GpuCullTask) == 16u, "GpuCullTask must be 16 bytes.");
     static_assert(sizeof(GpuDebugTextGlyph) == 32u, "GpuDebugTextGlyph must be 32 bytes.");
     static_assert(sizeof(GpuDebugTextParams) == 32u, "GpuDebugTextParams must be 32 bytes.");
     static_assert(sizeof(GpuDebugUiVertex) == 20u, "GpuDebugUiVertex must be 20 bytes.");
