@@ -81,6 +81,20 @@ target_compile_definitions(lucid_imgui PUBLIC IMGUI_USER_CONFIG="runtime/src/img
 target_compile_options(lucid_imgui PRIVATE -fno-exceptions -fno-rtti -O2)
 target_link_libraries(lucid_imgui PUBLIC lucid_shared)
 
+# Inter, embedded as a compressed array so that the UI needs no font file at run time.
+set(INTER_TTF "${CMAKE_SOURCE_DIR}/third_party/runtime/inter/Inter-Regular.ttf")
+set(INTER_HEADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(INTER_HEADER "${INTER_HEADER_DIR}/interFont.h")
+add_executable(lucid_font_embed "${IMGUI_DIR}/misc/fonts/binary_to_compressed_c.cpp")
+add_custom_command(
+    OUTPUT "${INTER_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${INTER_HEADER_DIR}"
+    COMMAND lucid_font_embed -u32 "${INTER_TTF}" InterFont > "${INTER_HEADER}"
+    DEPENDS lucid_font_embed "${INTER_TTF}"
+    COMMENT "Embedding the Inter font"
+    VERBATIM
+)
+
 # lucidGfx runtime executable
 add_executable(lucid_runtime
     src/main.cpp
@@ -91,7 +105,9 @@ add_executable(lucid_runtime
     src/meshPass.cpp
     src/orbitCamera.cpp
     src/stringUtil.cpp
+    "${INTER_HEADER}"
 )
+target_include_directories(lucid_runtime SYSTEM PRIVATE "${INTER_HEADER_DIR}")
 
 target_link_libraries(lucid_runtime PRIVATE
     lucid_shared

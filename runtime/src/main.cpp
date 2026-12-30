@@ -22,7 +22,6 @@ static constexpr u32 FramesInFlight = 2u;
 static constexpr u64 NanosPerSecond = 1000000000ull;
 static constexpr u64 MailboxTargetFps = 144ull;
 static constexpr u64 TargetFrameNs = NanosPerSecond / MailboxTargetFps;
-static constexpr f64 GpuTimeSmoothing = 0.05; // Weight of the newest frame in the displayed GPU times.
 static constexpr u64 MinimizedSleepNs = 16000000ull;
 static constexpr u64 ShaderArenaSizeBytes = 1024ull * 1024ull;
 static constexpr u32 MaxPathBytes = 1024u;
@@ -66,7 +65,7 @@ static constexpr FramePaceInfo FramePaceLut[static_cast<u32>(FramePaceMode::Coun
 
 static constexpr const char *PresentModeNames[] =
 {
-    FramePaceLut[0].pLabel, FramePaceLut[1].pLabel, FramePaceLut[2].pLabel
+    "VSync", "Mailbox, 144 fps", "Uncapped"
 };
 static_assert(ARRAY_COUNT(PresentModeNames) == static_cast<u32>(FramePaceMode::Count), "Missing present mode.");
 
@@ -86,7 +85,7 @@ static constexpr u32 FrameTimestampCount = static_cast<u32>(FrameTimestamp::Coun
 static constexpr u32 FramePassCount = FrameTimestampCount - 1u;
 static constexpr const char *FramePassNames[FramePassCount] =
 {
-    "clusterCull", "visibility", "visibilityShade", "blitToBackbuffer", "debugUi"
+    "Cluster Cull", "Visibility", "Shading", "Blit", "Debug UI"
 };
 
 static_assert(FrameTimestampCount <= GfxTimestampsPerSlot, "Too many timestamps per frame.");
@@ -155,7 +154,7 @@ struct FrameStats
     u64 frameIntervalNs;
     u64 cpuWorkNs;
     u64 gpuFrameNs;
-    f64 smoothedPassTimesNs[FramePassCount];
+    u64 passTimesNs[FramePassCount];
     MeshPassCounters counters;
     u64 fpsWindowStartNs;
     u64 fpsFrameCount;
@@ -506,14 +505,10 @@ static void readGpuStats(App *pApp, u32 slotIndex)
     u64 timesNs[FrameTimestampCount];
     if (gfxReadTimestampsNs(pApp->pDevice, slotIndex, FrameTimestampCount, timesNs))
     {
-        const bool isFirstFrame = pStats->gpuFrameNs == 0u;
         pStats->gpuFrameNs = timesNs[FrameTimestampCount - 1u];
         for (u32 i = 0u; i < FramePassCount; i += 1u)
         {
-            const f64 passTimeNs = static_cast<f64>(timesNs[i + 1u]) - static_cast<f64>(timesNs[i]);
-            pStats->smoothedPassTimesNs[i] = isFirstFrame
-                ? passTimeNs
-                : glm::mix(pStats->smoothedPassTimesNs[i], passTimeNs, GpuTimeSmoothing);
+            pStats->passTimesNs[i] = timesNs[i + 1u] - glm::min(timesNs[i], timesNs[i + 1u]);
         }
     }
     gfxResetTimestamps(pApp->pDevice, slotIndex);
@@ -570,12 +565,12 @@ static DebugUiStats buildDebugUiStats(const App &app, DebugUiPassTime *pPassTime
     stats.fps = app.stats.fps;
     stats.frameIntervalNs = app.stats.frameIntervalNs;
     stats.cpuWorkNs = app.stats.cpuWorkNs;
+    stats.gpuFrameNs = app.stats.gpuFrameNs;
     stats.gpuBudgetNs = TargetFrameNs;
     for (u32 i = 0u; i < FramePassCount; i += 1u)
     {
         pPassTimes[i].pName = FramePassNames[i];
-        pPassTimes[i].gpuTimeNs = static_cast<u64>(app.stats.smoothedPassTimesNs[i]);
-        stats.gpuFrameNs += pPassTimes[i].gpuTimeNs;
+        pPassTimes[i].gpuTimeNs = app.stats.passTimesNs[i];
     }
     stats.pPassTimes = pPassTimes;
     stats.passCount = FramePassCount;

@@ -8,7 +8,8 @@
 
 constexpr u32 DebugUiFrameSlots = 2u;
 constexpr u32 DebugUiMaxTextures = 8u;
-constexpr u32 DebugUiHistoryLength = 240u;
+constexpr u32 DebugUiHistoryLength = 512u;
+constexpr u32 DebugUiMaxPasses = 8u;
 constexpr u32 DebugUiHeapSizeClassCount = 22u;
 
 struct ImGuiContext;
@@ -32,6 +33,7 @@ struct DebugUiPassTime
     u64 gpuTimeNs;
 };
 
+// All times are those of a single frame. The UI keeps their history and averages them itself.
 struct DebugUiStats
 {
     const char *pGpuName;
@@ -42,7 +44,7 @@ struct DebugUiStats
     u64 gpuFrameNs;
     u64 gpuBudgetNs;
     const DebugUiPassTime *pPassTimes;
-    u32 passCount;
+    u32 passCount; // At most DebugUiMaxPasses are shown.
     u32 visibleClusterCount;
     u32 totalClusterCount; // Of all LODs.
     u32 renderedTriangleCount;
@@ -70,13 +72,25 @@ struct DebugUiHeap
     DebugUiFreeBlock *pFreeBlocks[DebugUiHeapSizeClassCount];
 };
 
+// Ring buffers of the times of the last frames, all written at the same index.
+struct DebugUiHistory
+{
+    f32 frameMs[DebugUiHistoryLength];
+    f32 cpuMs[DebugUiHistoryLength];
+    f32 gpuMs[DebugUiHistoryLength];
+    f32 passMs[DebugUiMaxPasses][DebugUiHistoryLength];
+    u32 nextIndex;
+    u32 count;
+};
+
 struct DebugUiTexture
 {
     GfxGpuHeap texels;
     glm::uvec2 extent;
 };
 
-// Dear ImGui drawn through gfx. ImGui supports one context per thread, so create at most one DebugUi.
+// Dear ImGui drawn through gfx, as a sidebar on top of the right side of the scene. ImGui supports one context per
+// thread, so create at most one DebugUi.
 struct DebugUi
 {
     DISALLOW_COPY_AND_MOVE(DebugUi);
@@ -89,9 +103,9 @@ struct DebugUi
     DebugUiHeap heap{};
     GfxGpuHeap frameHeaps[DebugUiFrameSlots]{};
     DebugUiTexture textures[DebugUiMaxTextures]{};
-    f32 gpuTimeHistoryMs[DebugUiHistoryLength]{};
-    u32 historyIndex = 0u;
+    DebugUiHistory history{};
     f32 scale = 0.0f;
+    f32 sidebarWidth = 280.0f; // Before scaling.
     bool isVisible = false;
     bool wantsPointer = false; // The pointer is over the UI or dragging something in it.
 };
@@ -103,7 +117,7 @@ struct DebugUi
                                      const GfxShaderStage *pFragmentShader, GfxFormat colorFormat);
 void debugUiDestroy(DebugUi *pUi);
 
-// Call once per frame in this order. All of them do nothing while the UI is hidden.
+// Call once per frame in this order. While the UI is hidden, only the times are recorded.
 void debugUiBeginFrame(DebugUi *pUi, const DebugUiInput *pInput);
 void debugUiBuild(DebugUi *pUi, const DebugUiStats *pStats, DebugUiSettings *pSettings);
 // Draws into the current render pass. The GPU must have finished the last frame of the slot.

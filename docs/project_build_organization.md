@@ -37,7 +37,7 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 │   └── dashboard/              # GUI + watcher (Phase 2): AssetCooker-style ImGui runner
 ├── scripts/                    # Developer scripts (GPU capture)
 ├── third_party/
-│   ├── runtime/                # Submodules: volk, glm, imgui
+│   ├── runtime/                # Submodules: volk, glm, imgui; font: inter
 │   └── kitchen/                # Submodules: slang, meshoptimizer, fast_obj, cgltf, bc7enc_rdo
 ├── assets/                     # Raw source assets: OBJ, glTF Bistro, etc. (gitignored)
 ├── intermediate/               # Per-asset cooked outputs: .clod, .texbin (gitignored)
@@ -101,7 +101,7 @@ build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...
 
 Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level. `V` cycles the present mode.
 
-`F1` toggles the debug text (debug builds only). `F2` toggles the debug UI: GPU time per pass, cluster and triangle counts, LOD error threshold, modes. The UI is in every build, because release builds are the ones to profile. Both are hidden at startup.
+`F1` toggles the debug text (debug builds only). `F2` toggles the debug UI, a sidebar with tabs for GPU time per pass, cluster and triangle counts, LOD error threshold and modes. Drag its left edge to resize it. The UI is in every build, because release builds are the ones to profile. Both are hidden at startup.
 
 A new `.meshbin` version makes the runtime reject older files; recook the meshes then.
 
@@ -138,6 +138,8 @@ Kept in-tree for reproducible offline builds and pinned versions:
   * `glm` (header-only math library matching Slang/GPU conventions)
 
   * `imgui` (debug UI, pinned to a release tag; only the core library, without its platform and renderer backends. The Phase 2 `kitchen/dashboard` uses the same submodule)
+
+  * `inter` (UI font, v4.1, SIL Open Font License. A plain file instead of a submodule, because its repository is large; the build embeds it in `lucid_runtime`)
 
 * **`third_party/kitchen/`:**
 

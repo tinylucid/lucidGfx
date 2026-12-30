@@ -3,9 +3,12 @@
 #include "shared/gpuAbi.h"
 
 #include <glm/common.hpp>
+#include <glm/exponential.hpp>
 #include <glm/gtc/color_space.hpp>
 #include <glm/vec3.hpp>
 #include <imgui.h>
+#include <imgui_internal.h>
+#include <interFont.h>
 
 
 static constexpr u64 HeapSizeBytes = 64ull * 1024ull * 1024ull; // Only touched pages use memory.
@@ -13,22 +16,81 @@ static constexpr u64 HeapMinBlockBytes = 32ull;
 static constexpr u64 HeapHeaderBytes = 16ull;
 static constexpr u32 MaxDraws = 512u;
 static constexpr u32 MaxVertices = 1u << 16u;
-static constexpr u32 MaxIndices = 1u << 17u;
-static constexpr f32 FontSize = 14.0f;
-static constexpr f32 WindowWidth = 360.0f;
+static constexpr u32 MaxIndices = 1u << 18u;
+static constexpr f32 FontSize = 15.0f; // Line height; the letters of Inter are about 18% smaller.
+static constexpr f32 DigitAdvance = 0.534f * FontSize; // Widest digit of Inter.
+static constexpr ImWchar DigitRange[] = { '0', '9', 0 };
+static constexpr f32 MinSidebarWidth = 240.0f;
+static constexpr f32 MaxSidebarWidth = 640.0f;
+static constexpr f32 MaxSidebarShare = 0.5f; // Of the screen width.
+static constexpr f32 SidebarHandleWidth = 6.0f;
+static constexpr f32 LabelShare = 0.35f; // Part of a row that the label takes.
+static constexpr f32 FrameGraphHeight = 40.0f; // Without the line of text above the curve.
+static constexpr f32 PassGraphHeight = 22.0f;
 static constexpr f32 ScaleReferenceHeight = 1080.0f;
 static constexpr f32 ScaleStep = 0.25f;
 static constexpr f32 ScrollUnitsPerNotch = 15.0f;
 static constexpr f32 MaxLodErrorPixels = 32.0f;
 static constexpr f64 NanosPerMilli = 1000000.0;
 
-static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet id", "Triangle id", "Normal", "LOD level" };
+static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triangle ID", "Normal", "LOD Level" };
 static_assert(ARRAY_COUNT(ShadingModeNames) == GpuShadingModeCount, "Every shading mode needs a name.");
 
 static_assert(sizeof(ImDrawVert) == sizeof(GpuDebugUiVertex), "GpuDebugUiVertex must match ImDrawVert.");
 static_assert(offsetof(ImDrawVert, uv) == offsetof(GpuDebugUiVertex, texCoordU), "ImDrawVert layout mismatch.");
 static_assert(offsetof(ImDrawVert, col) == offsetof(GpuDebugUiVertex, colorRgba), "ImDrawVert layout mismatch.");
 static_assert(sizeof(ImDrawIdx) == sizeof(u32), "The shader reads 32-bit indices.");
+
+// Modeled on Blender's dark theme, with darker backgrounds and more contrast between them.
+static constexpr u32 WindowColor = IM_COL32(0x1E, 0x1E, 0x1E, 0xFF);
+static constexpr u32 PanelColor = IM_COL32(0x2F, 0x2F, 0x2F, 0xFF);
+static constexpr u32 TrackColor = IM_COL32(0x15, 0x15, 0x15, 0xFF);
+static constexpr u32 FieldColor = IM_COL32(0x50, 0x50, 0x50, 0xFF);
+static constexpr u32 FieldHoveredColor = IM_COL32(0x60, 0x60, 0x60, 0xFF);
+static constexpr u32 AccentColor = IM_COL32(0x47, 0x78, 0xC4, 0xFF);
+static constexpr u32 AccentHoveredColor = IM_COL32(0x57, 0x8A, 0xD8, 0xFF);
+static constexpr u32 BudgetLineColor = IM_COL32(0xB0, 0x45, 0x40, 0xFF);
+static constexpr u32 GraphLineColor = IM_COL32(0x7F, 0xA9, 0xE6, 0xFF);
+static constexpr u32 TextColor = IM_COL32(0xF0, 0xF0, 0xF0, 0xFF);
+static constexpr u32 DimTextColor = IM_COL32(0xAA, 0xAA, 0xAA, 0xFF);
+
+struct ThemeColor
+{
+    ImGuiCol slot;
+    u32 color;
+};
+
+static constexpr ThemeColor ThemeColors[] =
+{
+    { ImGuiCol_Text, TextColor },
+    { ImGuiCol_TextDisabled, DimTextColor },
+    { ImGuiCol_WindowBg, WindowColor },
+    { ImGuiCol_ChildBg, PanelColor },
+    { ImGuiCol_PopupBg, IM_COL32(0x12, 0x12, 0x12, 0xFF) },
+    { ImGuiCol_Border, IM_COL32(0x0A, 0x0A, 0x0A, 0xFF) },
+    { ImGuiCol_FrameBg, FieldColor },
+    { ImGuiCol_FrameBgHovered, FieldHoveredColor },
+    { ImGuiCol_FrameBgActive, FieldHoveredColor },
+    { ImGuiCol_CheckMark, IM_COL32(0xFF, 0xFF, 0xFF, 0xFF) },
+    { ImGuiCol_CheckboxSelectedBg, AccentColor },
+    { ImGuiCol_Button, FieldColor },
+    { ImGuiCol_ButtonHovered, FieldHoveredColor },
+    { ImGuiCol_ButtonActive, AccentColor },
+    { ImGuiCol_Header, AccentColor },
+    { ImGuiCol_HeaderHovered, AccentHoveredColor },
+    { ImGuiCol_HeaderActive, AccentColor },
+    { ImGuiCol_Tab, WindowColor },
+    { ImGuiCol_TabHovered, FieldHoveredColor },
+    { ImGuiCol_TabSelected, PanelColor },
+    { ImGuiCol_TabSelectedOverline, AccentColor },
+    { ImGuiCol_TabDimmed, WindowColor },
+    { ImGuiCol_TabDimmedSelected, PanelColor },
+    { ImGuiCol_TabDimmedSelectedOverline, AccentColor },
+    { ImGuiCol_ScrollbarBg, IM_COL32(0x00, 0x00, 0x00, 0x00) },
+    { ImGuiCol_ScrollbarGrab, FieldColor },
+    { ImGuiCol_ScrollbarGrabHovered, FieldHoveredColor },
+    { ImGuiCol_ScrollbarGrabActive, FieldHoveredColor }
+};
 
 struct DebugUiFreeBlock
 {
@@ -42,16 +104,43 @@ struct FrameGeometry
     u32 indices[MaxIndices];
 };
 
+struct SidebarTab
+{
+    const char *pName;
+    void (*pBuild)(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings);
+};
+
 static GfxPso *createUiPso(GfxDevice *pDevice, const GfxShaderStage &vertexShader,
                            const GfxShaderStage &fragmentShader, GfxFormat colorFormat);
 static void *allocateBlock(usize sizeBytes, void *pUserData);
 static void freeBlock(void *pBlock, void *pUserData);
+static void addFonts();
 static void applyScale(DebugUi *pUi, glm::uvec2 screenExtent);
-static void buildPerformance(DebugUi *pUi, const DebugUiStats &stats);
+static void applyTheme(ImGuiStyle *pStyle);
+static void resizeSidebar(DebugUi *pUi, glm::vec2 screenExtent);
+static void buildTabs(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildRendererTab(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildProfilerTab(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildSummary(const DebugUi &ui, const DebugUiStats &stats);
+static void buildSummaryCell(const char *pLabel, const char *pValue);
+static void recordHistory(const DebugUiStats &stats, DebugUiHistory *pHistory);
+static f64 averageOf(const DebugUiHistory &history, const f32 *pTimesMs);
+static void buildFrameGraphs(const DebugUi &ui, const DebugUiStats &stats);
+static void buildPassGraphs(const DebugUi &ui, const DebugUiStats &stats);
+static void buildGraph(const DebugUi &ui, const char *pName, const f32 *pTimesMs, f32 height, f32 budgetMs);
 static void buildGeometry(const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildLodErrorSlider(f32 *pErrorPixels);
 static void buildLodLegend(u32 lodLevelCount);
 static void buildView(const DebugUiStats &stats, DebugUiSettings *pSettings);
-static void buildCombo(const char *pLabel, const char *const *ppNames, u32 nameCount, u32 *pIndex);
+static bool beginPanel(const char *pTitle);
+static void endPanel();
+static void beginRow(const char *pLabel);
+static void buildCombo(const char *pLabel, const char *pTooltip, const char *const *ppNames, u32 nameCount,
+                       u32 *pIndex);
+static void drawBar(ImVec2 min, ImVec2 max, f32 fraction, u32 trackColor, u32 fillColor);
+static void drawBarText(ImVec2 min, ImVec2 max, const char *pLeftText, const char *pRightText);
+static void formatMillis(char *pOutText, usize capacity, f64 timeMs);
+static void formatCount(char *pOutText, usize capacity, u64 count);
 static void updateTexture(DebugUi *pUi, ImTextureData *pTextureData);
 static void createTexture(DebugUi *pUi, ImTextureData *pTextureData);
 static void copyTexels(const ImTextureData &textureData, const ImTextureRect &rect, DebugUiTexture *pTexture);
@@ -61,6 +150,12 @@ static f64 toMillis(u64 timeNs);
 static FrameGeometry *asFrameGeometry(u8 *pBytes);
 static DebugUiFreeBlock *asFreeBlock(u8 *pBytes);
 static u32 *asUint(u8 *pBytes);
+
+static constexpr SidebarTab SidebarTabs[] =
+{
+    { "Renderer", buildRendererTab },
+    { "Profiler", buildProfilerTab }
+};
 
 bool debugUiCreate(GfxDevice *pDevice, const GfxShaderStage *pVertexShader, const GfxShaderStage *pFragmentShader,
                    GfxFormat colorFormat, DebugUi *pOutUi)
@@ -92,8 +187,26 @@ bool debugUiCreate(GfxDevice *pDevice, const GfxShaderStage *pVertexShader, cons
     io.LogFilename = nullptr;
     io.BackendRendererName = "lucidGfx";
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-    io.Fonts->AddFontDefaultVector();
+    addFonts();
     return true;
+}
+
+// Inter's digits have different widths, which makes changing numbers jitter. They come from a second copy of the font
+// that centers them in cells of equal width.
+static void addFonts()
+{
+    ImFontAtlas *pFonts = ImGui::GetIO().Fonts;
+
+    ImFontConfig textConfig{};
+    textConfig.GlyphExcludeRanges = DigitRange;
+    pFonts->AddFontFromMemoryCompressedTTF(InterFont_compressed_data, static_cast<i32>(InterFont_compressed_size),
+                                           FontSize, &textConfig);
+
+    ImFontConfig digitConfig{};
+    digitConfig.MergeMode = true;
+    digitConfig.GlyphMinAdvanceX = DigitAdvance;
+    pFonts->AddFontFromMemoryCompressedTTF(InterFont_compressed_data, static_cast<i32>(InterFont_compressed_size),
+                                           FontSize, &digitConfig);
 }
 
 static GfxPso *createUiPso(GfxDevice *pDevice, const GfxShaderStage &vertexShader,
@@ -262,169 +375,486 @@ static void applyScale(DebugUi *pUi, glm::uvec2 screenExtent)
 
     pUi->scale = scale;
     ImGuiStyle style{};
-    ImGui::StyleColorsDark(&style);
+    applyTheme(&style);
     style.ScaleAllSizes(scale);
     style.FontSizeBase = FontSize;
     style.FontScaleDpi = scale;
     ImGui::GetStyle() = style;
 }
 
+static void applyTheme(ImGuiStyle *pStyle)
+{
+    ImGui::StyleColorsDark(pStyle);
+    for (u32 i = 0u; i < ARRAY_COUNT(ThemeColors); i += 1u)
+    {
+        pStyle->Colors[ThemeColors[i].slot] = ImGui::ColorConvertU32ToFloat4(ThemeColors[i].color);
+    }
+
+    pStyle->WindowPadding = ImVec2(6.0f, 5.0f);
+    pStyle->FramePadding = ImVec2(6.0f, 2.0f);
+    pStyle->ItemSpacing = ImVec2(6.0f, 3.0f);
+    pStyle->ItemInnerSpacing = ImVec2(5.0f, 3.0f);
+    pStyle->WindowRounding = 6.0f;
+    pStyle->ChildRounding = 4.0f;
+    pStyle->PopupRounding = 4.0f;
+    pStyle->FrameRounding = 3.0f;
+    pStyle->SelectableRounding = 3.0f;
+    pStyle->WindowBorderSize = 1.0f;
+    pStyle->ChildBorderSize = 0.0f;
+    pStyle->PopupBorderSize = 1.0f;
+    pStyle->ScrollbarSize = 10.0f;
+    pStyle->TabRounding = 3.0f;
+    pStyle->TabBarOverlineSize = 2.0f;
+}
+
 void debugUiBuild(DebugUi *pUi, const DebugUiStats *pStats, DebugUiSettings *pSettings)
 {
-    if ((pUi == nullptr) || (pStats == nullptr) || (pSettings == nullptr) || (pUi->pContext == nullptr) ||
-        !pUi->isVisible || (pStats->screenExtent.x == 0u) || (pStats->screenExtent.y == 0u))
+    if ((pUi == nullptr) || (pStats == nullptr) || (pSettings == nullptr) || (pUi->pContext == nullptr))
     {
         return;
     }
 
-    pUi->gpuTimeHistoryMs[pUi->historyIndex] = static_cast<f32>(toMillis(pStats->gpuFrameNs));
-    pUi->historyIndex = (pUi->historyIndex + 1u) % DebugUiHistoryLength;
-
-    const f32 margin = 12.0f * pUi->scale;
-    const f32 screenWidth = static_cast<f32>(pStats->screenExtent.x);
-    // The debug text is on the left.
-    ImGui::SetNextWindowPos(ImVec2(screenWidth - margin, margin), ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
-    ImGui::SetNextWindowSize(ImVec2(WindowWidth * pUi->scale, 0.0f)); // Height 0 fits the content.
-    if (ImGui::Begin("lucidGfx (F2)"))
+    // Also while hidden, so that opening the UI shows what has just happened.
+    recordHistory(*pStats, &pUi->history);
+    if (!pUi->isVisible || (pStats->screenExtent.x == 0u) || (pStats->screenExtent.y == 0u))
     {
-        ImGui::PushItemWidth(ImGui::GetFontSize() * 11.0f);
-        buildPerformance(pUi, *pStats);
-        buildGeometry(*pStats, pSettings);
-        buildView(*pStats, pSettings);
-        ImGui::PopItemWidth();
+        return;
+    }
+
+    const glm::vec2 screenExtent = glm::vec2(pStats->screenExtent);
+    const f32 width = glm::round(glm::min(pUi->sidebarWidth * pUi->scale, screenExtent.x * MaxSidebarShare));
+    ImGui::SetNextWindowPos(ImVec2(screenExtent.x - width, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(width, screenExtent.y));
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    const bool isOpen = ImGui::Begin("Sidebar", nullptr,
+                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                         ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(2);
+    if (isOpen)
+    {
+        resizeSidebar(pUi, screenExtent);
+        buildSummary(*pUi, *pStats);
+        buildTabs(*pUi, *pStats, pSettings);
     }
     ImGui::End();
     ImGui::Render();
 }
 
-static void buildPerformance(DebugUi *pUi, const DebugUiStats &stats)
+// The left edge is a handle. A new width applies from the next frame on, as this one has already been laid out.
+static void resizeSidebar(DebugUi *pUi, glm::vec2 screenExtent)
 {
-    ImGui::TextUnformatted(stats.pGpuName);
-    ImGui::Text("%u x %u, %llu fps", stats.screenExtent.x, stats.screenExtent.y,
-                static_cast<unsigned long long>(stats.fps));
-    if (!ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen))
+    const ImVec2 contentPos = ImGui::GetCursorPos();
+    const f32 handleWidth = SidebarHandleWidth * pUi->scale;
+    ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
+    ImGui::InvisibleButton("##resize", ImVec2(handleWidth, screenExtent.y));
+    ImGui::SetCursorPos(contentPos);
+
+    const bool isActive = ImGui::IsItemActive();
+    const bool isHighlighted = isActive || ImGui::IsItemHovered();
+    if (isActive)
+    {
+        const f32 width = (screenExtent.x - ImGui::GetIO().MousePos.x) + (handleWidth * 0.5f);
+        pUi->sidebarWidth = glm::clamp(width / pUi->scale, MinSidebarWidth, MaxSidebarWidth);
+    }
+
+    const f32 lineWidth = isHighlighted ? (2.0f * pUi->scale) : pUi->scale;
+    const u32 lineColor = isHighlighted ? AccentColor : ImGui::GetColorU32(ImGuiCol_Border);
+    const ImVec2 windowMin = ImGui::GetWindowPos();
+    ImGui::GetWindowDrawList()->AddRectFilled(windowMin, ImVec2(windowMin.x + lineWidth, screenExtent.y), lineColor);
+}
+
+static void buildTabs(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings)
+{
+    if (!ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_DrawSelectedOverline))
     {
         return;
     }
 
-    ImGui::Text("Frame %.2f ms, CPU %.2f ms", toMillis(stats.frameIntervalNs), toMillis(stats.cpuWorkNs));
-    if (stats.gpuFrameNs == 0u)
+    for (u32 i = 0u; i < ARRAY_COUNT(SidebarTabs); i += 1u)
     {
-        ImGui::TextUnformatted("GPU n/a");
-        return;
-    }
-
-    const f64 budgetShare = static_cast<f64>(stats.gpuFrameNs) / static_cast<f64>(stats.gpuBudgetNs);
-    ImGui::Text("GPU %.3f ms, %.0f%% of %.2f ms", toMillis(stats.gpuFrameNs), budgetShare * 100.0,
-                toMillis(stats.gpuBudgetNs));
-
-    f32 maxMs = 0.0f;
-    for (u32 i = 0u; i < DebugUiHistoryLength; i += 1u)
-    {
-        maxMs = glm::max(maxMs, pUi->gpuTimeHistoryMs[i]);
-    }
-    ImGui::Text("Peak of the last %u frames %.3f ms", DebugUiHistoryLength, static_cast<f64>(maxMs));
-    ImGui::PlotLines("##gpuTime", pUi->gpuTimeHistoryMs, static_cast<i32>(DebugUiHistoryLength),
-                     static_cast<i32>(pUi->historyIndex), nullptr, 0.0f, maxMs * 1.1f,
-                     ImVec2(-FLT_MIN, 48.0f * pUi->scale));
-
-    if (ImGui::BeginTable("passes", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV))
-    {
-        ImGui::TableSetupColumn("GPU pass", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("ms", ImGuiTableColumnFlags_WidthFixed);
-        ImGui::TableSetupColumn("share", ImGuiTableColumnFlags_WidthFixed);
-        ImGui::TableHeadersRow();
-        for (u32 i = 0u; i < stats.passCount; i += 1u)
+        if (!ImGui::BeginTabItem(SidebarTabs[i].pName))
         {
-            const DebugUiPassTime &pass = stats.pPassTimes[i];
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(pass.pName);
-            ImGui::TableNextColumn();
-            ImGui::Text("%.3f", toMillis(pass.gpuTimeNs));
-            ImGui::TableNextColumn();
-            ImGui::Text("%3.0f%%", (static_cast<f64>(pass.gpuTimeNs) * 100.0) / static_cast<f64>(stats.gpuFrameNs));
+            continue;
         }
+
+        // Only the content scrolls, so the summary and the tabs stay in place.
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, WindowColor);
+        ImGui::BeginChild("content");
+        ImGui::PopStyleColor();
+        SidebarTabs[i].pBuild(ui, stats, pSettings);
+        ImGui::EndChild();
+        ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+}
+
+static void buildRendererTab(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings)
+{
+    buildGeometry(stats, pSettings);
+    buildView(stats, pSettings);
+}
+
+static void buildProfilerTab(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings)
+{
+    buildFrameGraphs(ui, stats);
+    buildPassGraphs(ui, stats);
+}
+
+static void buildSummary(const DebugUi &ui, const DebugUiStats &stats)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, DimTextColor);
+    ImGui::TextUnformatted(stats.pGpuName);
+    ImGui::PopStyleColor();
+
+    char value[32];
+    if (ImGui::BeginTable("summary", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX))
+    {
+        ImFormatString(value, sizeof(value), "%llu", static_cast<unsigned long long>(stats.fps));
+        buildSummaryCell("FPS", value);
+        formatMillis(value, sizeof(value), averageOf(ui.history, ui.history.gpuMs));
+        buildSummaryCell("GPU", value);
+        formatMillis(value, sizeof(value), averageOf(ui.history, ui.history.cpuMs));
+        buildSummaryCell("CPU", value);
         ImGui::EndTable();
     }
 }
 
+static void buildSummaryCell(const char *pLabel, const char *pValue)
+{
+    ImGui::TableNextColumn();
+    ImGui::PushStyleColor(ImGuiCol_Text, DimTextColor);
+    ImGui::TextUnformatted(pLabel);
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::TextUnformatted(pValue);
+}
+
+static void recordHistory(const DebugUiStats &stats, DebugUiHistory *pHistory)
+{
+    const u32 index = pHistory->nextIndex;
+    pHistory->frameMs[index] = static_cast<f32>(toMillis(stats.frameIntervalNs));
+    pHistory->cpuMs[index] = static_cast<f32>(toMillis(stats.cpuWorkNs));
+    pHistory->gpuMs[index] = static_cast<f32>(toMillis(stats.gpuFrameNs));
+    for (u32 i = 0u; i < glm::min(stats.passCount, DebugUiMaxPasses); i += 1u)
+    {
+        pHistory->passMs[i][index] = static_cast<f32>(toMillis(stats.pPassTimes[i].gpuTimeNs));
+    }
+    pHistory->nextIndex = (index + 1u) % DebugUiHistoryLength;
+    pHistory->count = glm::min(pHistory->count + 1u, DebugUiHistoryLength);
+}
+
+static f64 averageOf(const DebugUiHistory &history, const f32 *pTimesMs)
+{
+    f64 sumMs = 0.0;
+    for (u32 i = 0u; i < history.count; i += 1u)
+    {
+        sumMs += static_cast<f64>(pTimesMs[i]);
+    }
+    return sumMs / static_cast<f64>(glm::max(history.count, 1u));
+}
+
+static void buildFrameGraphs(const DebugUi &ui, const DebugUiStats &stats)
+{
+    if (beginPanel("Frame"))
+    {
+        const f32 budgetMs = static_cast<f32>(toMillis(stats.gpuBudgetNs));
+        buildGraph(ui, "Frame Time", ui.history.frameMs, FrameGraphHeight, budgetMs);
+        ImGui::SetItemTooltip("Time between frames. The red line is the %.2f ms budget.", toMillis(stats.gpuBudgetNs));
+        buildGraph(ui, "GPU", ui.history.gpuMs, FrameGraphHeight, 0.0f);
+        buildGraph(ui, "CPU", ui.history.cpuMs, FrameGraphHeight, 0.0f);
+
+        const f64 budgetShare = averageOf(ui.history, ui.history.gpuMs) / toMillis(stats.gpuBudgetNs);
+        beginRow("GPU Budget");
+        ImGui::Text("%.0f%% of %.2f ms", budgetShare * 100.0, toMillis(stats.gpuBudgetNs));
+    }
+    endPanel();
+}
+
+static void buildPassGraphs(const DebugUi &ui, const DebugUiStats &stats)
+{
+    if (beginPanel("GPU Passes"))
+    {
+        for (u32 i = 0u; i < glm::min(stats.passCount, DebugUiMaxPasses); i += 1u)
+        {
+            buildGraph(ui, stats.pPassTimes[i].pName, ui.history.passMs[i], PassGraphHeight, 0.0f);
+        }
+    }
+    endPanel();
+}
+
+// Draws the history from the oldest frame on the left to the newest on the right. Every graph has its own scale from
+// zero to its peak, or to the budget if that is higher. A budget of 0 draws no budget line.
+static void buildGraph(const DebugUi &ui, const char *pName, const f32 *pTimesMs, f32 height, f32 budgetMs)
+{
+    f32 peakMs = 0.0f;
+    for (u32 i = 0u; i < DebugUiHistoryLength; i += 1u)
+    {
+        peakMs = glm::max(peakMs, pTimesMs[i]);
+    }
+
+    const f32 plotHeight = height * ui.scale;
+    const f32 textHeight = ImGui::GetFrameHeight();
+    const ImVec2 size(ImGui::GetContentRegionAvail().x, textHeight + plotHeight + ui.scale);
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const ImVec2 max(min.x + size.x, min.y + size.y);
+    ImDrawList *pDrawList = ImGui::GetWindowDrawList();
+    pDrawList->AddRectFilled(min, max, TrackColor, ImGui::GetStyle().FrameRounding);
+
+    const f32 bottomY = max.y - ui.scale;
+    const f32 topMs = glm::max(peakMs, budgetMs);
+    const f32 pixelsPerMs = (topMs > 0.0f) ? (plotHeight / topMs) : 0.0f;
+    if (budgetMs > 0.0f)
+    {
+        const f32 budgetY = bottomY - (budgetMs * pixelsPerMs);
+        pDrawList->AddRectFilled(ImVec2(min.x, budgetY), ImVec2(max.x, budgetY + ui.scale), BudgetLineColor);
+    }
+
+    const f32 stepX = size.x / static_cast<f32>(DebugUiHistoryLength - 1u);
+    const u32 firstRecorded = DebugUiHistoryLength - ui.history.count;
+    ImVec2 points[DebugUiHistoryLength];
+    for (u32 i = firstRecorded; i < DebugUiHistoryLength; i += 1u)
+    {
+        const f32 timeMs = pTimesMs[(ui.history.nextIndex + i) % DebugUiHistoryLength];
+        points[i] = ImVec2(min.x + (static_cast<f32>(i) * stepX), bottomY - (timeMs * pixelsPerMs));
+    }
+    pDrawList->AddPolyline(points + firstRecorded, static_cast<i32>(ui.history.count), GraphLineColor, ui.scale);
+
+    char text[64];
+    ImFormatString(text, sizeof(text), (peakMs < 1.0f) ? "avg %.3f  peak %.3f ms" : "avg %.2f  peak %.2f ms",
+                   averageOf(ui.history, pTimesMs), static_cast<f64>(peakMs));
+    drawBarText(min, ImVec2(max.x, min.y + textHeight), pName, text);
+    ImGui::Dummy(size);
+}
+
 static void buildGeometry(const DebugUiStats &stats, DebugUiSettings *pSettings)
 {
-    if ((stats.totalClusterCount == 0u) || !ImGui::CollapsingHeader("Geometry", ImGuiTreeNodeFlags_DefaultOpen))
+    if (stats.totalClusterCount == 0u)
     {
         return;
     }
+    if (!beginPanel("Geometry"))
+    {
+        endPanel();
+        return;
+    }
 
-    const f64 triangleShare = static_cast<f64>(stats.renderedTriangleCount) /
-                              static_cast<f64>(stats.sourceTriangleCount);
-    ImGui::Text("Triangles %u, %.1f%% of source", stats.renderedTriangleCount, triangleShare * 100.0);
-    ImGui::Text("Clusters %u of %u in %u LODs", stats.visibleClusterCount, stats.totalClusterCount,
-                stats.lodLevelCount);
+    char rendered[32];
+    char total[32];
+    formatCount(rendered, sizeof(rendered), stats.renderedTriangleCount);
+    formatCount(total, sizeof(total), stats.sourceTriangleCount);
+    beginRow("Triangles");
+    ImGui::Text("%s / %s", rendered, total);
+    ImGui::SetItemTooltip("Rendered / in the source meshes");
 
-    ImGui::SliderFloat("LOD error (px)", &pSettings->lodErrorPixels, 0.0f, MaxLodErrorPixels, "%.2f",
-                       ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
-    ImGui::SetItemTooltip("Largest simplification error to accept on screen. 0 draws the source triangles.");
+    formatCount(rendered, sizeof(rendered), stats.visibleClusterCount);
+    formatCount(total, sizeof(total), stats.totalClusterCount);
+    beginRow("Clusters");
+    ImGui::Text("%s / %s", rendered, total);
+    ImGui::SetItemTooltip("Rendered / in all LODs");
+
+    beginRow("LOD Levels");
+    ImGui::Text("%u", stats.lodLevelCount);
+
+    beginRow("LOD Error");
+    buildLodErrorSlider(&pSettings->lodErrorPixels);
+    endPanel();
+}
+
+// A field that fills up with its value. The scale is logarithmic, as small thresholds need finer control.
+static void buildLodErrorSlider(f32 *pErrorPixels)
+{
+    const f32 logRange = glm::log2(1.0f + MaxLodErrorPixels);
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const ImVec2 size(glm::max(ImGui::GetContentRegionAvail().x, 1.0f), ImGui::GetFrameHeight());
+    const ImVec2 max(min.x + size.x, min.y + size.y);
+
+    ImGui::InvisibleButton("##lodError", size);
+    if (ImGui::IsItemActive())
+    {
+        const f32 pointerFraction = glm::clamp((ImGui::GetIO().MousePos.x - min.x) / size.x, 0.0f, 1.0f);
+        *pErrorPixels = glm::clamp(glm::exp2(pointerFraction * logRange) - 1.0f, 0.0f, MaxLodErrorPixels);
+    }
+
+    const bool isHighlighted = ImGui::IsItemHovered() || ImGui::IsItemActive();
+    drawBar(min, max, glm::log2(1.0f + *pErrorPixels) / logRange, isHighlighted ? FieldHoveredColor : FieldColor,
+            isHighlighted ? AccentHoveredColor : AccentColor);
+    char value[32];
+    ImFormatString(value, sizeof(value), "%.2f px", static_cast<f64>(*pErrorPixels));
+    drawBarText(min, max, "", value);
+    if (!ImGui::IsItemActive())
+    {
+        ImGui::SetItemTooltip("Largest simplification error to accept on screen.\n0 draws the source triangles.");
+    }
 }
 
 static void buildLodLegend(u32 lodLevelCount)
 {
     const u32 colorCount = glm::min(lodLevelCount, GpuLodLevelColorCount);
-    const f32 swatchSize = ImGui::GetFrameHeight();
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const ImVec2 size(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight());
+    const f32 cellWidth = size.x / static_cast<f32>(colorCount);
+    ImDrawList *pDrawList = ImGui::GetWindowDrawList();
     for (u32 i = 0u; i < colorCount; i += 1u)
     {
         const ImVec4 linearColor = ImGui::ColorConvertU32ToFloat4(GpuLodLevelColors[i]);
         const glm::vec3 color = glm::convertLinearToSRGB(glm::vec3(linearColor.x, linearColor.y, linearColor.z));
-        ImGui::PushID(static_cast<i32>(i));
-        if (i > 0u)
-        {
-            ImGui::SameLine(0.0f, 0.0f);
-        }
-        ImGui::ColorButton("##lod", ImVec4(color.x, color.y, color.z, 1.0f), ImGuiColorEditFlags_NoTooltip,
-                           ImVec2(swatchSize, swatchSize));
-        ImGui::PopID();
+        const ImVec2 cellMin(min.x + (static_cast<f32>(i) * cellWidth), min.y);
+        const ImVec2 cellMax(cellMin.x + cellWidth, min.y + size.y);
+        ImDrawFlags corners = ImDrawFlags_RoundNone;
+        corners |= (i == 0u) ? ImDrawFlags_RoundLeft : 0;
+        corners |= (i == (colorCount - 1u)) ? ImDrawFlags_RoundRight : 0;
+        pDrawList->AddRectFilled(cellMin, cellMax, ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, 1.0f)),
+                                 ImGui::GetStyle().FrameRounding, corners);
+
+        char level[8];
+        ImFormatString(level, sizeof(level), "%u", i);
+        const ImVec2 textSize = ImGui::CalcTextSize(level);
+        pDrawList->AddText(ImVec2(cellMin.x + ((cellWidth - textSize.x) * 0.5f),
+                                  cellMin.y + ((size.y - textSize.y) * 0.5f)),
+                           IM_COL32(0x18, 0x18, 0x18, 0xFF), level);
     }
-    ImGui::SameLine();
-    ImGui::Text("LOD 0-%u%s", colorCount - 1u, (lodLevelCount > colorCount) ? ", repeats" : "");
+    ImGui::Dummy(size);
+    ImGui::SetItemTooltip("LOD levels, 0 is the finest. Coarser levels than these repeat the colors.");
 }
 
 static void buildView(const DebugUiStats &stats, DebugUiSettings *pSettings)
 {
-    if (!ImGui::CollapsingHeader("View", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!beginPanel("Viewport"))
     {
+        endPanel();
         return;
     }
 
-    buildCombo("Present mode (V)", stats.ppPresentModeNames, stats.presentModeCount, &pSettings->presentMode);
-    if (stats.totalClusterCount == 0u)
+    beginRow("Resolution");
+    ImGui::Text("%u x %u", stats.screenExtent.x, stats.screenExtent.y);
+    buildCombo("Present Mode", "Shortcut: V", stats.ppPresentModeNames, stats.presentModeCount,
+               &pSettings->presentMode);
+    if (stats.totalClusterCount > 0u)
     {
-        return;
+        buildCombo("Shading", "Shortcut: M", ShadingModeNames, ARRAY_COUNT(ShadingModeNames),
+                   &pSettings->shadingMode);
+        if (pSettings->shadingMode == GpuShadingModeLodLevel)
+        {
+            beginRow("");
+            buildLodLegend(stats.lodLevelCount);
+        }
+        beginRow("Camera");
+        ImGui::Checkbox("Turntable", &pSettings->isTurntableEnabled);
+        ImGui::SameLine();
+        pSettings->isCameraResetRequested = ImGui::Button("Reset", ImVec2(-FLT_MIN, 0.0f));
+        ImGui::SetItemTooltip("Shortcut: R");
     }
-
-    buildCombo("Shading (M)", ShadingModeNames, ARRAY_COUNT(ShadingModeNames), &pSettings->shadingMode);
-    if (pSettings->shadingMode == GpuShadingModeLodLevel)
-    {
-        buildLodLegend(stats.lodLevelCount);
-    }
-    ImGui::Checkbox("Turntable", &pSettings->isTurntableEnabled);
-    ImGui::SameLine();
-    pSettings->isCameraResetRequested = ImGui::Button("Reset camera (R)");
+    endPanel();
 }
 
-static void buildCombo(const char *pLabel, const char *const *ppNames, u32 nameCount, u32 *pIndex)
+// A rounded box with a foldable title. Returns whether it is unfolded; call endPanel in both cases.
+static bool beginPanel(const char *pTitle)
 {
-    if (!ImGui::BeginCombo(pLabel, ppNames[*pIndex]))
-    {
-        return;
-    }
+    ImGui::BeginChild(pTitle, ImVec2(0.0f, 0.0f),
+                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const u32 transparent = IM_COL32(0x00, 0x00, 0x00, 0x00);
+    ImGui::PushStyleColor(ImGuiCol_Header, transparent);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, transparent);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, transparent);
+    ImGui::PushStyleVarX(ImGuiStyleVar_FramePadding, ImGui::GetStyle().FramePadding.x * 0.25f);
+    const bool isOpen = ImGui::CollapsingHeader(pTitle, ImGuiTreeNodeFlags_DefaultOpen);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(3);
+    return isOpen;
+}
 
-    for (u32 i = 0u; i < nameCount; i += 1u)
+static void endPanel()
+{
+    ImGui::EndChild();
+}
+
+// Puts the label in the left column, aligned to the value that follows in the right one.
+static void beginRow(const char *pLabel)
+{
+    const f32 rowWidth = ImGui::GetContentRegionAvail().x;
+    const f32 startX = ImGui::GetCursorPosX();
+    const f32 labelWidth = rowWidth * LabelShare;
+    ImGui::AlignTextToFramePadding();
+    ImGui::SetCursorPosX(startX + glm::max(labelWidth - ImGui::CalcTextSize(pLabel).x, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, DimTextColor);
+    ImGui::TextUnformatted(pLabel);
+    ImGui::PopStyleColor();
+    ImGui::SameLine(startX + labelWidth + ImGui::GetStyle().ItemSpacing.x);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+}
+
+static void buildCombo(const char *pLabel, const char *pTooltip, const char *const *ppNames, u32 nameCount,
+                       u32 *pIndex)
+{
+    beginRow(pLabel);
+    ImGui::PushID(pLabel);
+    if (ImGui::BeginCombo("##combo", ppNames[*pIndex]))
     {
-        if (ImGui::Selectable(ppNames[i], i == *pIndex))
+        for (u32 i = 0u; i < nameCount; i += 1u)
         {
-            *pIndex = i;
+            if (ImGui::Selectable(ppNames[i], i == *pIndex))
+            {
+                *pIndex = i;
+            }
         }
+        ImGui::EndCombo();
     }
-    ImGui::EndCombo();
+    else
+    {
+        ImGui::SetItemTooltip("%s", pTooltip);
+    }
+    ImGui::PopID();
+}
+
+// Clipping the fill instead of shortening it keeps its left corners round at any value.
+static void drawBar(ImVec2 min, ImVec2 max, f32 fraction, u32 trackColor, u32 fillColor)
+{
+    ImDrawList *pDrawList = ImGui::GetWindowDrawList();
+    const f32 rounding = ImGui::GetStyle().FrameRounding;
+    pDrawList->AddRectFilled(min, max, trackColor, rounding);
+    if (fraction > 0.0f)
+    {
+        const f32 fillWidth = (max.x - min.x) * glm::min(fraction, 1.0f);
+        pDrawList->PushClipRect(min, ImVec2(min.x + fillWidth, max.y), true);
+        pDrawList->AddRectFilled(min, max, fillColor, rounding);
+        pDrawList->PopClipRect();
+    }
+}
+
+static void drawBarText(ImVec2 min, ImVec2 max, const char *pLeftText, const char *pRightText)
+{
+    ImDrawList *pDrawList = ImGui::GetWindowDrawList();
+    const u32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    const f32 padding = ImGui::GetStyle().FramePadding.x;
+    const f32 textY = min.y + (((max.y - min.y) - ImGui::GetFontSize()) * 0.5f);
+    pDrawList->AddText(ImVec2(min.x + padding, textY), color, pLeftText);
+    pDrawList->AddText(ImVec2(max.x - padding - ImGui::CalcTextSize(pRightText).x, textY), color, pRightText);
+}
+
+// Keeps the text equally long from 1 to 99 ms.
+static void formatMillis(char *pOutText, usize capacity, f64 timeMs)
+{
+    ImFormatString(pOutText, capacity, (timeMs < 10.0) ? "%.2f ms" : "%.1f ms", timeMs);
+}
+
+static void formatCount(char *pOutText, usize capacity, u64 count)
+{
+    const f64 value = static_cast<f64>(count);
+    if (count >= 1000000u)
+    {
+        ImFormatString(pOutText, capacity, "%.2f M", value / 1000000.0);
+    }
+    else if (count >= 1000u)
+    {
+        ImFormatString(pOutText, capacity, "%.1f K", value / 1000.0);
+    }
+    else
+    {
+        ImFormatString(pOutText, capacity, "%llu", static_cast<unsigned long long>(count));
+    }
 }
 
 void debugUiDraw(DebugUi *pUi, GfxCommandBuffer *pCommands, u32 frameSlot)
