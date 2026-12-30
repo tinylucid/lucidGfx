@@ -5,10 +5,13 @@
     #define GPU_CONSTEXPR static const
     typedef uint u32;
     typedef uint64_t u64;
+    typedef float4 GpuFloat4;
+    #define GPU_PTR(type) type *
 #else // CPU
     #include "shared/baseTypes.h"
     #define GPU_ALIGN(n) alignas(n)
     #define GPU_CONSTEXPR constexpr
+    #define GPU_PTR(type) u64 // Buffer device address; a typed pointer in shaders.
 #endif
 
 
@@ -88,7 +91,7 @@ inline u32 gpuGetMeshletTriangleIndex(u32 packedTriangle, u32 corner)
 // identifies a cluster in the visibility buffer regardless of the phase that drew it.
 struct GPU_ALIGN(16) GpuVisibleCluster
 {
-    u64 groupBda; // GpuMeshData that contains the cluster.
+    GPU_PTR(GpuMeshData) groupBda; // Mesh that contains the cluster.
     u32 instanceId;
     u32 localClusterIndex;
     u32 materialId;
@@ -104,6 +107,7 @@ struct GPU_ALIGN(8) GpuPassPushData
     u64 passParamsBda;
 };
 
+#if !defined(__SLANG__)
 struct GPU_ALIGN(16) GpuFloat4
 {
     float x;
@@ -111,14 +115,15 @@ struct GPU_ALIGN(16) GpuFloat4
     float z;
     float w;
 };
+#endif
 
 // 32 bytes: addresses of the geometry arrays of one mesh.
 struct GPU_ALIGN(16) GpuMeshData
 {
-    u64 verticesBda;
-    u64 meshletVerticesBda;
-    u64 meshletTrianglesBda;
-    u64 meshletsBda;
+    GPU_PTR(GpuVertex) verticesBda;
+    GPU_PTR(u32) meshletVerticesBda;
+    GPU_PTR(u32) meshletTrianglesBda;
+    GPU_PTR(GpuMeshlet) meshletsBda;
 };
 
 // 64 bytes: localToRelative holds the rows of the 3x4 transform from mesh space to camera-relative world space
@@ -126,7 +131,7 @@ struct GPU_ALIGN(16) GpuMeshData
 struct GPU_ALIGN(16) GpuInstanceData
 {
     GpuFloat4 localToRelative[3];
-    u64 meshBda;
+    GPU_PTR(GpuMeshData) meshBda;
     u32 meshletCount;
     u32 pad0;
 };
@@ -147,9 +152,9 @@ struct GPU_ALIGN(16) GpuClusterDrawArgs
 // 256 bytes: root params shared by the visibility and shading passes, passed via BDA pointer.
 struct GPU_ALIGN(16) GpuMeshPassParams
 {
-    u64 instancesBda;
-    u64 visibleClustersBda;
-    u64 drawArgsBda;
+    GPU_PTR(GpuInstanceData) instancesBda;
+    GPU_PTR(GpuVisibleCluster) visibleClustersBda;
+    GPU_PTR(GpuClusterDrawArgs) drawArgsBda;
     u32 shadingMode;
     u32 pad0;
     GpuFloat4 relativeToClip[4];  // Matrix rows.
@@ -168,7 +173,7 @@ struct GPU_ALIGN(16) GpuMeshPassParams
 // 16 bytes: root params of one per-instance culling dispatch.
 struct GPU_ALIGN(16) GpuClusterCullParams
 {
-    u64 passParamsBda;
+    GPU_PTR(GpuMeshPassParams) passParamsBda;
     u32 instanceIndex;
     u32 pad0;
 };
@@ -189,8 +194,8 @@ struct GPU_ALIGN(16) GpuDebugTextGlyph
 // 32 bytes: root params for debugText.slang passed via BDA pointer.
 struct GPU_ALIGN(16) GpuDebugTextParams
 {
-    u64 fontBda;
-    u64 glyphsBda;
+    GPU_PTR(u64) fontBda; // One 8x8 bitmap per glyph.
+    GPU_PTR(GpuDebugTextGlyph) glyphsBda;
     float screenWidth;
     float screenHeight;
     u32 glyphCount;

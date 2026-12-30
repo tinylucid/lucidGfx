@@ -81,6 +81,7 @@ static bool runSlangc(const ShaderCompileDesc &desc, const TempPaths &temp)
         desc.slangcPath, desc.inputPath,
         "-target", "spirv",
         "-profile", "spirv_1_6",
+        "-capability", "spvDescriptorHeapEXT", // ResourceDescriptorHeap reads VK_EXT_descriptor_heap directly.
         "-stage", ShaderStageLut[static_cast<u32>(desc.stage)].pName,
         "-entry", desc.entryPoint,
         "-fvk-use-entrypoint-name",

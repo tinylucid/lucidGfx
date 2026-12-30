@@ -1,13 +1,5 @@
 #include "shaders/meshCommon.slang"
 
-struct MeshPassRootPtr
-{
-    GpuMeshPassParams *address;
-};
-
-[[vk::push_constant]]
-ConstantBuffer<MeshPassRootPtr> pushData;
-
 struct VertexOutput
 {
     float4 position : SV_Position;
@@ -28,10 +20,10 @@ struct PrimitiveOutput
 void meshMain(uint threadIndex : SV_GroupThreadID, uint3 groupId : SV_GroupID,
               OutputVertices<VertexOutput, GpuMeshletMaxVertices> vertices,
               OutputPrimitives<PrimitiveOutput, GpuMeshletMaxTriangles> primitives,
-              OutputIndices<uint3, GpuMeshletMaxTriangles> triangles)
+              OutputIndices<uint3, GpuMeshletMaxTriangles> triangles,
+              uniform GpuMeshPassParams *pParams)
 {
-    GpuMeshPassParams *pParams = pushData.address;
-    GpuClusterDrawArgs *pDrawArgs = (GpuClusterDrawArgs*)pParams->drawArgsBda;
+    GpuClusterDrawArgs *pDrawArgs = pParams->drawArgsBda;
 
     // The last grid row is usually only partly filled.
     uint phaseIndex = (groupId.y * GpuClusterGridWidth) + groupId.x;
@@ -42,20 +34,18 @@ void meshMain(uint threadIndex : SV_GroupThreadID, uint3 groupId : SV_GroupID,
     }
 
     uint clusterIndex = pDrawArgs->firstCluster + phaseIndex;
-    GpuVisibleCluster cluster = ((GpuVisibleCluster*)pParams->visibleClustersBda)[clusterIndex];
-    GpuMeshData mesh = *(GpuMeshData*)cluster.groupBda;
-    GpuMeshlet meshlet = ((GpuMeshlet*)mesh.meshletsBda)[cluster.localClusterIndex];
+    GpuVisibleCluster cluster = pParams->visibleClustersBda[clusterIndex];
+    GpuMeshData mesh = *cluster.groupBda;
+    GpuMeshlet meshlet = mesh.meshletsBda[cluster.localClusterIndex];
     uint vertexCount = gpuGetMeshletVertexCount(meshlet.vertexAndTriCount);
     uint triangleCount = gpuGetMeshletTriangleCount(meshlet.vertexAndTriCount);
     SetMeshOutputCounts(vertexCount, triangleCount);
 
     if (threadIndex < vertexCount)
     {
-        float4x4 relativeToClip = float4x4(toFloat4(pParams->relativeToClip[0]),
-                                           toFloat4(pParams->relativeToClip[1]),
-                                           toFloat4(pParams->relativeToClip[2]),
-                                           toFloat4(pParams->relativeToClip[3]));
-        float3x4 localToRelative = loadLocalToRelative(loadInstance(pParams, cluster.instanceId));
+        float4x4 relativeToClip = float4x4(pParams->relativeToClip[0], pParams->relativeToClip[1],
+                                           pParams->relativeToClip[2], pParams->relativeToClip[3]);
+        float3x4 localToRelative = loadLocalToRelative(pParams->instancesBda[cluster.instanceId]);
         GpuVertex vertex = loadMeshletVertex(mesh, meshlet, threadIndex);
         float3 localPosition = float3(vertex.positionX, vertex.positionY, vertex.positionZ);
         float3 relativePosition = mul(localToRelative, float4(localPosition, 1.0f));

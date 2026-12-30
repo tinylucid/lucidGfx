@@ -1,13 +1,4 @@
-#include "shaders/descriptorHeap.slang"
 #include "shaders/meshCommon.slang"
-
-struct MeshPassRootPtr
-{
-    GpuMeshPassParams *address;
-};
-
-[[vk::push_constant]]
-ConstantBuffer<MeshPassRootPtr> pushData;
 
 struct RelativeVertex
 {
@@ -52,7 +43,7 @@ static RelativeVertex loadRelativeVertex(GpuMeshData mesh, GpuMeshlet meshlet, f
 
 static float3 shadeCluster(GpuMeshPassParams *pParams, uint2 pixel, uint2 visibility)
 {
-    GpuVisibleCluster cluster = ((GpuVisibleCluster*)pParams->visibleClustersBda)[visibility.x];
+    GpuVisibleCluster cluster = pParams->visibleClustersBda[visibility.x];
     if (pParams->shadingMode == GpuShadingModeMeshletId)
     {
         return hashColor(cluster.localClusterIndex);
@@ -62,9 +53,9 @@ static float3 shadeCluster(GpuMeshPassParams *pParams, uint2 pixel, uint2 visibi
         return hashColor((cluster.localClusterIndex * GpuMeshletMaxTriangles) + visibility.y);
     }
 
-    GpuMeshData mesh = *(GpuMeshData*)cluster.groupBda;
-    GpuMeshlet meshlet = ((GpuMeshlet*)mesh.meshletsBda)[cluster.localClusterIndex];
-    float3x4 localToRelative = loadLocalToRelative(loadInstance(pParams, cluster.instanceId));
+    GpuMeshData mesh = *cluster.groupBda;
+    GpuMeshlet meshlet = mesh.meshletsBda[cluster.localClusterIndex];
+    float3x4 localToRelative = loadLocalToRelative(pParams->instancesBda[cluster.instanceId]);
     uint3 localIndices = loadMeshletTriangle(mesh, meshlet, visibility.y);
 
     RelativeVertex vertex0 = loadRelativeVertex(mesh, meshlet, localToRelative, localIndices.x);
@@ -72,9 +63,9 @@ static float3 shadeCluster(GpuMeshPassParams *pParams, uint2 pixel, uint2 visibi
     RelativeVertex vertex2 = loadRelativeVertex(mesh, meshlet, localToRelative, localIndices.z);
 
     float2 pixelCenter = float2(pixel) + 0.5f;
-    float3 rayDirection = (toFloat4(pParams->pixelToRelative[0]).xyz * pixelCenter.x) +
-                          (toFloat4(pParams->pixelToRelative[1]).xyz * pixelCenter.y) +
-                          toFloat4(pParams->pixelToRelative[2]).xyz;
+    float3 rayDirection = (pParams->pixelToRelative[0].xyz * pixelCenter.x) +
+                          (pParams->pixelToRelative[1].xyz * pixelCenter.y) +
+                          pParams->pixelToRelative[2].xyz;
     float3 barycentrics = computeBarycentrics(rayDirection, vertex0.position, vertex1.position, vertex2.position);
     float3 normal = normalize((vertex0.normal * barycentrics.x) + (vertex1.normal * barycentrics.y) +
                               (vertex2.normal * barycentrics.z));
@@ -90,15 +81,16 @@ static float3 shadeCluster(GpuMeshPassParams *pParams, uint2 pixel, uint2 visibi
 
 [shader("compute")]
 [numthreads(GpuShadeTileSize, GpuShadeTileSize, 1)]
-void shadeMain(uint2 pixel : SV_DispatchThreadID)
+void shadeMain(uint2 pixel : SV_DispatchThreadID, uniform GpuMeshPassParams *pParams)
 {
-    GpuMeshPassParams *pParams = pushData.address;
     if ((pixel.x >= pParams->viewportWidth) || (pixel.y >= pParams->viewportHeight))
     {
         return;
     }
 
-    uint2 visibility = g_sampledUint2[pParams->visibilityTextureIndex].Load(int3(int2(pixel), 0));
+    Texture2D<uint2> visibilityTexture = ResourceDescriptorHeap[pParams->visibilityTextureIndex];
+    RWTexture2D<float4> outputTexture = ResourceDescriptorHeap[pParams->outputTextureIndex];
+    uint2 visibility = visibilityTexture[pixel];
     float3 color = (visibility.x == GpuInvalidCluster) ? BackgroundColor : shadeCluster(pParams, pixel, visibility);
-    g_storageFloat4[pParams->outputTextureIndex][pixel] = float4(color, 1.0f);
+    outputTexture[pixel] = float4(color, 1.0f);
 }

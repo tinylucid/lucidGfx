@@ -46,7 +46,7 @@
 
 ### Runtime
 
-* \[x\] Initialize Vulkan 1.4 on RADV + WSI swapchain and global `VK_EXT_descriptor_heap`. Shaders see the heap as set 0 (`shaders/descriptorHeap.slang`), mapped at shader creation. This predates native heap support in Slang (`spvDescriptorHeapEXT`), which the bundled `slangc` has but the shaders do not use yet.
+* \[x\] Initialize Vulkan 1.4 on RADV + WSI swapchain and global `VK_EXT_descriptor_heap`. Shaders index it directly with Slang's `ResourceDescriptorHeap` (`spvDescriptorHeapEXT`, needs `VK_KHR_shader_untyped_pointers`), without descriptor sets or binding mappings.
 
 * \[ \] Move all runtime allocations into a single `mmap` arena.
 

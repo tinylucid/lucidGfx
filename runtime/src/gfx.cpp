@@ -17,7 +17,6 @@ static constexpr u32 MaxPsos = 64u;
 static constexpr u32 MaxTextures = 64u;
 static constexpr u32 DescriptorsPerTexture = 2u; // Sampled, then storage.
 static constexpr u32 MaxDescriptors = MaxTextures * DescriptorsPerTexture;
-static constexpr u32 DescriptorHeapBindingCount = 2u; // Must cover shaders/descriptorHeap.slang.
 static constexpr u32 MaxDeviceExtensions = 512u;
 static constexpr u32 MaxInstanceExtensions = 128u;
 static constexpr u32 MaxInstanceLayers = 64u;
@@ -935,7 +934,8 @@ static u32 findMemoryTypeIndex(VkPhysicalDevice hPhys, u32 typeFilter, VkMemoryP
 static GfxGpuHeap createGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType memoryType,
                                 VkBufferUsageFlags usage);
 
-// One fixed-stride slot per descriptor, so shaders index the heap like an array.
+// One fixed-stride slot per descriptor. The stride must match OpConstantSizeOfEXT of an image, which
+// ResourceDescriptorHeap is indexed with: imageDescriptorSize aligned to imageDescriptorAlignment.
 static bool createDescriptorHeap(GfxDevice *pDevice)
 {
     VkPhysicalDeviceDescriptorHeapPropertiesEXT heapProps{};
@@ -1152,7 +1152,9 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
         const bool hasShaderObject = hasExtension(devExts, devExtCount, VK_EXT_SHADER_OBJECT_EXTENSION_NAME);
         const bool hasMeshShader = hasExtension(devExts, devExtCount, VK_EXT_MESH_SHADER_EXTENSION_NAME);
         const bool hasDescriptorHeap = hasExtension(devExts, devExtCount, VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME);
-        if (!hasSwapchain || !hasShaderObject || !hasMeshShader || !hasDescriptorHeap)
+        const bool hasUntypedPointers = hasExtension(devExts, devExtCount,
+                                                     VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME);
+        if (!hasSwapchain || !hasShaderObject || !hasMeshShader || !hasDescriptorHeap || !hasUntypedPointers)
         {
             continue;
         }
@@ -1201,7 +1203,8 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
 
     if (selectedPhys == VK_NULL_HANDLE)
     {
-        platformLogError("No Vulkan 1.4 GPU with shader object, mesh shader and descriptor heap support found.");
+        platformLogError("No Vulkan 1.4 GPU with shader object, mesh shader, descriptor heap and untyped pointer "
+                         "support found.");
         gfxDestroyDevice(pDevice);
         init.result = GfxResult::Unsupported;
         return init;
@@ -1229,7 +1232,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
         enableSwapchainMaint1 = (maint1Query.swapchainMaintenance1 == VK_TRUE);
     }
 
-    const char *deviceExts[5];
+    const char *deviceExts[6];
     u32 deviceExtCount = 0u;
     deviceExts[deviceExtCount] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     deviceExtCount += 1u;
@@ -1238,6 +1241,8 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     deviceExts[deviceExtCount] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
     deviceExtCount += 1u;
     deviceExts[deviceExtCount] = VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME;
+    deviceExtCount += 1u;
+    deviceExts[deviceExtCount] = VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME;
     deviceExtCount += 1u;
     if (enableSwapchainMaint1)
     {
@@ -1264,9 +1269,15 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     descriptorHeapFeatures.pNext = &meshShaderFeatures;
     descriptorHeapFeatures.descriptorHeap = VK_TRUE;
 
+    // Shaders address the descriptor heap through untyped pointers.
+    VkPhysicalDeviceShaderUntypedPointersFeaturesKHR untypedPointersFeatures{};
+    untypedPointersFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR;
+    untypedPointersFeatures.pNext = &descriptorHeapFeatures;
+    untypedPointersFeatures.shaderUntypedPointers = VK_TRUE;
+
     VkPhysicalDeviceVulkan14Features features14{};
     features14.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
-    features14.pNext = &descriptorHeapFeatures;
+    features14.pNext = &untypedPointersFeatures;
     features14.maintenance5 = VK_TRUE;
 
     VkPhysicalDeviceVulkan13Features features13{};
@@ -1282,15 +1293,12 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     features12.timelineSemaphore = VK_TRUE;
     features12.bufferDeviceAddress = VK_TRUE;
     features12.scalarBlockLayout = VK_TRUE;
-    features12.runtimeDescriptorArray = VK_TRUE;
 
     VkPhysicalDeviceFeatures2 features2{};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     features2.pNext = &features12;
     features2.features.shaderInt64 = VK_TRUE;
     features2.features.geometryShader = VK_TRUE; // Required to read SV_PrimitiveID in fragment shaders.
-    features2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
-    features2.features.shaderStorageImageArrayDynamicIndexing = VK_TRUE;
     features2.features.shaderStorageImageExtendedFormats = VK_TRUE;
     features2.features.shaderStorageImageReadWithoutFormat = VK_TRUE;
     features2.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
@@ -2683,39 +2691,11 @@ void gfxSetScissor(GfxCommandBuffer *pCommands, const GfxScissor *pScissor)
     vkCmdSetScissorWithCount(pCommands->hCommandBuffer, 1u, &vkScissor);
 }
 
-// Every shader sees set 0 as the global descriptor heap, whatever the binding's resource type is.
-static VkResult createShaders(GfxDevice *pDevice, VkShaderCreateInfoEXT *pInfos, u32 shaderCount,
-                              VkShaderEXT *pOutShaders)
-{
-    VkDescriptorSetAndBindingMappingEXT mappings[DescriptorHeapBindingCount];
-    for (u32 i = 0u; i < DescriptorHeapBindingCount; i += 1u)
-    {
-        mappings[i] = VkDescriptorSetAndBindingMappingEXT{};
-        mappings[i].sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT;
-        mappings[i].firstBinding = i;
-        mappings[i].bindingCount = 1u;
-        mappings[i].resourceMask = VK_SPIRV_RESOURCE_TYPE_ALL_EXT;
-        mappings[i].source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
-        mappings[i].sourceData.constantOffset.heapArrayStride = static_cast<u32>(pDevice->descriptorStrideBytes);
-    }
-
-    VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo{};
-    mappingInfo.sType = VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT;
-    mappingInfo.mappingCount = DescriptorHeapBindingCount;
-    mappingInfo.pMappings = mappings;
-
-    for (u32 i = 0u; i < shaderCount; i += 1u)
-    {
-        pInfos[i].pNext = &mappingInfo;
-        pInfos[i].flags |= VK_SHADER_CREATE_DESCRIPTOR_HEAP_BIT_EXT;
-    }
-    return vkCreateShadersEXT(pDevice->hDevice, shaderCount, pInfos, nullptr, pOutShaders);
-}
-
 static VkShaderCreateInfoEXT makeShaderInfo(const GfxShaderStage &stage, const AssetShaderHeader &header)
 {
     VkShaderCreateInfoEXT info{};
     info.sType = VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT;
+    info.flags = VK_SHADER_CREATE_DESCRIPTOR_HEAP_BIT_EXT;
     info.stage = StageFlagLut[header.stage];
     info.codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT;
     info.codeSize = static_cast<usize>(header.spvSizeBytes);
@@ -2761,8 +2741,8 @@ GfxPso *gfxCreateComputePso(GfxDevice *pDevice, const GfxShaderStage *pStage)
         return nullptr;
     }
 
-    VkShaderCreateInfoEXT createInfo = makeShaderInfo(*pStage, *pHeader);
-    if (createShaders(pDevice, &createInfo, 1u, &pPso->hComputeShader) != VK_SUCCESS)
+    const VkShaderCreateInfoEXT createInfo = makeShaderInfo(*pStage, *pHeader);
+    if (vkCreateShadersEXT(pDevice->hDevice, 1u, &createInfo, nullptr, &pPso->hComputeShader) != VK_SUCCESS)
     {
         platformLogError("vkCreateShadersEXT failed for compute PSO.");
         gfxDestroyPso(pPso);
@@ -2817,7 +2797,7 @@ GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc
         createInfos[0].flags |= VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
         createInfos[0].nextStage = VK_SHADER_STAGE_FRAGMENT_BIT;
         createInfos[1] = makeShaderInfo(pDesc->fragment, *pFragHeader);
-        createInfos[1].flags = VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
+        createInfos[1].flags |= VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
         shaderCount = 2u;
     }
 
@@ -2828,7 +2808,7 @@ GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc
     }
 
     VkShaderEXT shaders[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
-    const VkResult vkResult = createShaders(pDevice, createInfos, shaderCount, shaders);
+    const VkResult vkResult = vkCreateShadersEXT(pDevice->hDevice, shaderCount, createInfos, nullptr, shaders);
     pPso->hVertexShader = usesMeshShader ? VK_NULL_HANDLE : shaders[0];
     pPso->hMeshShader = usesMeshShader ? shaders[0] : VK_NULL_HANDLE;
     pPso->hFragmentShader = shaders[1];

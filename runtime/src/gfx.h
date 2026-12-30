@@ -252,7 +252,7 @@ void gfxCopyGpuHeap(GfxCommandBuffer *pCommands, const GfxGpuHeap *pDst, u64 dst
 [[nodiscard]] GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands,
                                               const GfxTextureDesc *pDesc);
 void gfxDestroyTexture(GfxRenderView *pTexture);
-// Indices into the global descriptor heap, see shaders/descriptorHeap.slang.
+// Indices into the global descriptor heap, for ResourceDescriptorHeap in shaders.
 [[nodiscard]] u32 gfxGetSampledIndex(const GfxRenderView *pTexture);
 [[nodiscard]] u32 gfxGetStorageIndex(const GfxRenderView *pTexture);
 
