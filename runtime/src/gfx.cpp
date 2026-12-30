@@ -972,7 +972,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     init.pDevice = nullptr;
     init.result = GfxResult::InvalidArgument;
 
-    if ((pDesc == nullptr) || (pDesc->pNativeWindow == nullptr))
+    if ((pDesc == nullptr) || (pDesc->pArena == nullptr) || (pDesc->pNativeWindow == nullptr))
     {
         return init;
     }
@@ -1056,7 +1056,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     }
 #endif
 
-    void *pRawDeviceMem = platformMemoryAlloc(sizeof(GfxDevice));
+    void *pRawDeviceMem = arenaAlloc(pDesc->pArena, sizeof(GfxDevice), alignof(GfxDevice));
     if (pRawDeviceMem == nullptr)
     {
         init.result = GfxResult::OutOfMemory;
@@ -1100,7 +1100,6 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     if (vkResult != VK_SUCCESS)
     {
         platformLogError("vkCreateInstance failed.");
-        platformMemoryFree(pDevice, sizeof(GfxDevice));
         init.result = mapVkResult(vkResult);
         return init;
     }
@@ -1485,7 +1484,6 @@ void gfxDestroyDevice(GfxDevice *pDevice)
         pDevice->hInstance = VK_NULL_HANDLE;
     }
 
-    platformMemoryFree(pDevice, sizeof(GfxDevice));
 }
 
 const GfxDeviceCaps *gfxGetDeviceCaps(const GfxDevice *pDevice)

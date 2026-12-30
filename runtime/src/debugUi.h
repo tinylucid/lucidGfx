@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/src/arena.h"
 #include "runtime/src/gfx.h"
 #include "shared/baseTypes.h"
 
@@ -64,7 +65,7 @@ struct DebugUiSettings
     bool isCameraResetRequested;
 };
 
-// Power-of-two size classes on top of one arena. ImGui stops allocating once its buffers have grown.
+// Power-of-two size classes on top of one block of the runtime arena. ImGui stops allocating once its buffers have grown.
 struct DebugUiHeap
 {
     u8 *pBytes;
@@ -110,7 +111,7 @@ struct DebugUi
     bool wantsPointer = false; // The pointer is over the UI or dragging something in it.
 };
 
-[[nodiscard]] bool debugUiCreate(GfxDevice *pDevice, const GfxShaderStage *pVertexShader,
+[[nodiscard]] bool debugUiCreate(GfxDevice *pDevice, Arena *pArena, const GfxShaderStage *pVertexShader,
                                  const GfxShaderStage *pFragmentShader, GfxFormat colorFormat, DebugUi *pOutUi);
 // Keeps the current shaders on failure. The GPU must have finished all frames that drew the UI.
 [[nodiscard]] bool debugUiSetShaders(DebugUi *pUi, const GfxShaderStage *pVertexShader,

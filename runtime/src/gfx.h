@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/src/arena.h"
 #include "runtime/src/platform.h"
 #include "shared/baseTypes.h"
 
@@ -140,6 +141,7 @@ struct GfxScissor
 
 struct GfxDeviceDesc
 {
+    Arena *pArena; // Holds the device, which must be destroyed before the arena.
     const PlatformNativeWindow *pNativeWindow;
     GfxFormat swapchainFormat;
     GfxPresentMode presentMode;

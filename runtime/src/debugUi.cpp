@@ -157,8 +157,8 @@ static constexpr SidebarTab SidebarTabs[] =
     { "Profiler", buildProfilerTab }
 };
 
-bool debugUiCreate(GfxDevice *pDevice, const GfxShaderStage *pVertexShader, const GfxShaderStage *pFragmentShader,
-                   GfxFormat colorFormat, DebugUi *pOutUi)
+bool debugUiCreate(GfxDevice *pDevice, Arena *pArena, const GfxShaderStage *pVertexShader,
+                   const GfxShaderStage *pFragmentShader, GfxFormat colorFormat, DebugUi *pOutUi)
 {
     if ((pDevice == nullptr) || (pVertexShader == nullptr) || (pFragmentShader == nullptr) || (pOutUi == nullptr))
     {
@@ -167,7 +167,10 @@ bool debugUiCreate(GfxDevice *pDevice, const GfxShaderStage *pVertexShader, cons
 
     pOutUi->pDevice = pDevice;
     pOutUi->pPso = createUiPso(pDevice, *pVertexShader, *pFragmentShader, colorFormat);
-    pOutUi->heap.pBytes = static_cast<u8*>(platformMemoryAlloc(HeapSizeBytes));
+    if (pOutUi->heap.pBytes == nullptr)
+    {
+        pOutUi->heap.pBytes = static_cast<u8*>(arenaAlloc(pArena, HeapSizeBytes, HeapHeaderBytes));
+    }
     bool ok = (pOutUi->pPso != nullptr) && (pOutUi->heap.pBytes != nullptr);
     for (u32 i = 0u; i < DebugUiFrameSlots; i += 1u)
     {
@@ -321,8 +324,11 @@ void debugUiDestroy(DebugUi *pUi)
     }
     gfxDestroyPso(pUi->pPso);
     pUi->pPso = nullptr;
-    platformMemoryFree(pUi->heap.pBytes, HeapSizeBytes);
+
+    // The arena cannot take the block back, so it is kept for the next attempt to create the UI.
+    u8 *pHeapBytes = pUi->heap.pBytes;
     pUi->heap = DebugUiHeap{};
+    pUi->heap.pBytes = pHeapBytes;
     pUi->pDevice = nullptr;
 }
 

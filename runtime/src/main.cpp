@@ -1,3 +1,4 @@
+#include "runtime/src/arena.h"
 #include "runtime/src/debugUi.h"
 #include "runtime/src/gfx.h"
 #include "runtime/src/meshPass.h"
@@ -23,6 +24,7 @@ static constexpr u64 NanosPerSecond = 1000000000ull;
 static constexpr u64 MailboxTargetFps = 144ull;
 static constexpr u64 TargetFrameNs = NanosPerSecond / MailboxTargetFps;
 static constexpr u64 MinimizedSleepNs = 16000000ull;
+static constexpr u64 RuntimeArenaSizeBytes = 128ull * 1024ull * 1024ull; // Only touched pages use memory.
 static constexpr u64 ShaderArenaSizeBytes = 1024ull * 1024ull;
 static constexpr u32 MaxPathBytes = 1024u;
 static constexpr const char *DefaultMeshPaths[] = { "cooked/nymph.meshbin" };
@@ -140,14 +142,6 @@ struct MeshList
     u32 count;
 };
 
-// Bump arena for shader blobs; released once their PSOs are created.
-struct ShaderArena
-{
-    u8 *pBytes;
-    u64 capacityBytes;
-    u64 usedBytes;
-};
-
 struct FrameStats
 {
     u64 lastFrameStartNs;
@@ -175,6 +169,8 @@ struct App
 
     App() = default;
 
+    Arena arena{};
+    Arena shaderArena{}; // Shader blobs, discarded once their PSOs are created.
     PlatformWindow window{};
     GfxDevice *pDevice = nullptr;
     GfxPso *pTrianglePso = nullptr;
@@ -209,13 +205,12 @@ struct App
 
 static bool createApp(App *pApp, const MeshList &meshList);
 static bool createPsos(App *pApp, const MeshList &meshList);
-static bool createShaderArena(ShaderArena *pOutArena);
-static GfxPso *createTrianglePso(GfxDevice *pDevice, ShaderArena *pArena);
-static bool createMeshPass(App *pApp, const MeshList &meshList, ShaderArena *pArena);
-static bool createDebugUi(App *pApp, ShaderArena *pArena);
-static bool loadShaders(ShaderSet shaderSet, ShaderArena *pArena, LoadedShaders *pOutShaders);
+static GfxPso *createTrianglePso(GfxDevice *pDevice, Arena *pArena);
+static bool createMeshPass(App *pApp, const MeshList &meshList, Arena *pArena);
+static bool createDebugUi(App *pApp, Arena *pArena);
+static bool loadShaders(ShaderSet shaderSet, Arena *pArena, LoadedShaders *pOutShaders);
 static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders);
-static bool loadShaderStage(const char *pFileName, ShaderArena *pArena, GfxShaderStage *pOutStage);
+static bool loadShaderStage(const char *pFileName, Arena *pArena, GfxShaderStage *pOutStage);
 static void destroyApp(App *pApp);
 static void beginFrameStats(FrameStats *pStats);
 static void readGpuStats(App *pApp, u32 slotIndex);
@@ -233,20 +228,27 @@ static void paceFrame(App *pApp, bool wasPresented);
 static void endFrameStats(FrameStats *pStats, bool wasPresented);
 
 #if defined(LUCID_DEBUG)
-static bool createDebugOverlay(App *pApp, ShaderArena *pArena);
+static bool createDebugOverlay(App *pApp, Arena *pArena);
 static void updateShaderReload(App *pApp);
 static bool isShaderFileOf(const ShaderSetInfo &shaderSet, const char *pFileName);
-static void reloadShaderSet(App *pApp, ShaderSet shaderSet, ShaderArena *pArena);
-static bool reloadTrianglePso(App *pApp, ShaderArena *pArena);
-static bool reloadMeshPass(App *pApp, ShaderArena *pArena);
-static bool reloadDebugOverlay(App *pApp, ShaderArena *pArena);
-static bool reloadDebugUi(App *pApp, ShaderArena *pArena);
+static void reloadShaderSet(App *pApp, ShaderSet shaderSet, Arena *pArena);
+static bool reloadTrianglePso(App *pApp, Arena *pArena);
+static bool reloadMeshPass(App *pApp, Arena *pArena);
+static bool reloadDebugOverlay(App *pApp, Arena *pArena);
+static bool reloadDebugUi(App *pApp, Arena *pArena);
 static void updateDebugOverlay(App *pApp);
 static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent);
 #endif
 
 static bool createApp(App *pApp, const MeshList &meshList)
 {
+    if (!arenaCreate(RuntimeArenaSizeBytes, &pApp->arena) ||
+        !arenaCreateChild(&pApp->arena, ShaderArenaSizeBytes, &pApp->shaderArena))
+    {
+        platformLogError("Failed to allocate the runtime memory arena.");
+        return false;
+    }
+
     PlatformWindowDesc windowDesc{};
     windowDesc.pTitle = "lucidGfx";
     windowDesc.extent = DefaultWindowExtent;
@@ -258,6 +260,7 @@ static bool createApp(App *pApp, const MeshList &meshList)
     const PlatformNativeWindow nativeWindow = platformGetNativeWindow(&pApp->window);
 
     GfxDeviceDesc deviceDesc{};
+    deviceDesc.pArena = &pApp->arena;
     deviceDesc.pNativeWindow = &nativeWindow;
     deviceDesc.swapchainFormat = SwapchainFormat;
     deviceDesc.presentMode = FramePaceLut[static_cast<u32>(pApp->paceMode)].presentMode;
@@ -312,19 +315,15 @@ static bool createApp(App *pApp, const MeshList &meshList)
 
 static bool createPsos(App *pApp, const MeshList &meshList)
 {
-    ShaderArena arena{};
-    if (!createShaderArena(&arena))
-    {
-        return false;
-    }
-
-    pApp->pTrianglePso = createTrianglePso(pApp->pDevice, &arena);
-    pApp->hasMesh = createMeshPass(pApp, meshList, &arena);
+    Arena *pShaderArena = &pApp->shaderArena;
+    arenaReset(pShaderArena);
+    pApp->pTrianglePso = createTrianglePso(pApp->pDevice, pShaderArena);
+    pApp->hasMesh = createMeshPass(pApp, meshList, pShaderArena);
     if (!pApp->hasMesh)
     {
         platformLogInfo("No mesh loaded; drawing the test triangle. Pass .meshbin paths as arguments.");
     }
-    pApp->hasDebugUi = createDebugUi(pApp, &arena);
+    pApp->hasDebugUi = createDebugUi(pApp, pShaderArena);
     if (!pApp->hasDebugUi)
     {
         platformLogError("Debug UI disabled (failed to load/create debugUi shaders).");
@@ -332,7 +331,7 @@ static bool createPsos(App *pApp, const MeshList &meshList)
 #if defined(LUCID_DEBUG)
     if (pApp->pTrianglePso != nullptr)
     {
-        pApp->hasDebugOverlay = createDebugOverlay(pApp, &arena);
+        pApp->hasDebugOverlay = createDebugOverlay(pApp, pShaderArena);
         if (!pApp->hasDebugOverlay)
         {
             platformLogError("Debug text overlay disabled (failed to load/create debugText shaders).");
@@ -340,24 +339,10 @@ static bool createPsos(App *pApp, const MeshList &meshList)
     }
 #endif
 
-    platformMemoryFree(arena.pBytes, arena.capacityBytes);
     return pApp->pTrianglePso != nullptr;
 }
 
-static bool createShaderArena(ShaderArena *pOutArena)
-{
-    pOutArena->pBytes = static_cast<u8*>(platformMemoryAlloc(ShaderArenaSizeBytes));
-    pOutArena->capacityBytes = ShaderArenaSizeBytes;
-    pOutArena->usedBytes = 0u;
-    if (pOutArena->pBytes == nullptr)
-    {
-        platformLogError("Failed to allocate shader arena.");
-        return false;
-    }
-    return true;
-}
-
-static GfxPso *createTrianglePso(GfxDevice *pDevice, ShaderArena *pArena)
+static GfxPso *createTrianglePso(GfxDevice *pDevice, Arena *pArena)
 {
     LoadedShaders shaders{};
     if (!loadShaders(ShaderSet::Triangle, pArena, &shaders))
@@ -379,7 +364,7 @@ static GfxPso *createTrianglePso(GfxDevice *pDevice, ShaderArena *pArena)
     return gfxCreateGraphicsPso(pDevice, &psoDesc);
 }
 
-static bool createMeshPass(App *pApp, const MeshList &meshList, ShaderArena *pArena)
+static bool createMeshPass(App *pApp, const MeshList &meshList, Arena *pArena)
 {
     LoadedShaders shaders{};
     if (!loadShaders(ShaderSet::MeshPass, pArena, &shaders))
@@ -411,14 +396,14 @@ static bool createMeshPass(App *pApp, const MeshList &meshList, ShaderArena *pAr
     return true;
 }
 
-static bool createDebugUi(App *pApp, ShaderArena *pArena)
+static bool createDebugUi(App *pApp, Arena *pArena)
 {
     LoadedShaders shaders{};
     return loadShaders(ShaderSet::DebugUi, pArena, &shaders) &&
-           debugUiCreate(pApp->pDevice, &shaders.stages[0], &shaders.stages[1], SwapchainFormat, &pApp->debugUi);
+           debugUiCreate(pApp->pDevice, &pApp->arena, &shaders.stages[0], &shaders.stages[1], SwapchainFormat, &pApp->debugUi);
 }
 
-static bool loadShaders(ShaderSet shaderSet, ShaderArena *pArena, LoadedShaders *pOutShaders)
+static bool loadShaders(ShaderSet shaderSet, Arena *pArena, LoadedShaders *pOutShaders)
 {
     const ShaderSetInfo &info = ShaderSetLut[static_cast<u32>(shaderSet)];
     for (u32 i = 0u; i < info.fileCount; i += 1u)
@@ -441,7 +426,7 @@ static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders)
     return result;
 }
 
-static bool loadShaderStage(const char *pFileName, ShaderArena *pArena, GfxShaderStage *pOutStage)
+static bool loadShaderStage(const char *pFileName, Arena *pArena, GfxShaderStage *pOutStage)
 {
     char text[MaxPathBytes];
     for (u32 i = 0u; i < ARRAY_COUNT(ShaderDirs); i += 1u)
@@ -487,6 +472,7 @@ static void destroyApp(App *pApp)
     gfxDestroyPso(pApp->pTrianglePso);
     gfxDestroyDevice(pApp->pDevice);
     platformDestroyWindow(&pApp->window);
+    arenaDestroy(&pApp->arena);
 }
 
 static void beginFrameStats(FrameStats *pStats)
@@ -862,7 +848,7 @@ static void endFrameStats(FrameStats *pStats, bool wasPresented)
 }
 
 #if defined(LUCID_DEBUG)
-static bool createDebugOverlay(App *pApp, ShaderArena *pArena)
+static bool createDebugOverlay(App *pApp, Arena *pArena)
 {
     LoadedShaders shaders{};
     return loadShaders(ShaderSet::DebugText, pArena, &shaders) &&
@@ -899,17 +885,15 @@ static void updateShaderReload(App *pApp)
     // In-flight frames may still use the shaders that are about to be destroyed.
     waitForSubmittedFrames(pApp);
 
-    ShaderArena arena{};
-    const bool hasArena = createShaderArena(&arena);
+    arenaReset(&pApp->shaderArena);
     for (u32 i = 0u; i < ARRAY_COUNT(pReload->isStale); i += 1u)
     {
-        if (hasArena && pReload->isStale[i])
+        if (pReload->isStale[i])
         {
-            reloadShaderSet(pApp, static_cast<ShaderSet>(i), &arena);
+            reloadShaderSet(pApp, static_cast<ShaderSet>(i), &pApp->shaderArena);
         }
         pReload->isStale[i] = false;
     }
-    platformMemoryFree(arena.pBytes, arena.capacityBytes);
 }
 
 static bool isShaderFileOf(const ShaderSetInfo &shaderSet, const char *pFileName)
@@ -922,7 +906,7 @@ static bool isShaderFileOf(const ShaderSetInfo &shaderSet, const char *pFileName
     return isMatch;
 }
 
-static void reloadShaderSet(App *pApp, ShaderSet shaderSet, ShaderArena *pArena)
+static void reloadShaderSet(App *pApp, ShaderSet shaderSet, Arena *pArena)
 {
     bool isReloaded = false;
     switch (shaderSet)
@@ -961,7 +945,7 @@ static void reloadShaderSet(App *pApp, ShaderSet shaderSet, ShaderArena *pArena)
     }
 }
 
-static bool reloadTrianglePso(App *pApp, ShaderArena *pArena)
+static bool reloadTrianglePso(App *pApp, Arena *pArena)
 {
     GfxPso *pNewPso = createTrianglePso(pApp->pDevice, pArena);
     if (pNewPso == nullptr)
@@ -974,7 +958,7 @@ static bool reloadTrianglePso(App *pApp, ShaderArena *pArena)
     return true;
 }
 
-static bool reloadMeshPass(App *pApp, ShaderArena *pArena)
+static bool reloadMeshPass(App *pApp, Arena *pArena)
 {
     LoadedShaders shaders{};
     if (!loadShaders(ShaderSet::MeshPass, pArena, &shaders))
@@ -986,7 +970,7 @@ static bool reloadMeshPass(App *pApp, ShaderArena *pArena)
     return meshPassSetShaders(&pApp->meshPass, &meshPassShaders);
 }
 
-static bool reloadDebugOverlay(App *pApp, ShaderArena *pArena)
+static bool reloadDebugOverlay(App *pApp, Arena *pArena)
 {
     if (!pApp->hasDebugOverlay)
     {
@@ -999,7 +983,7 @@ static bool reloadDebugOverlay(App *pApp, ShaderArena *pArena)
            debugOverlaySetShaders(&pApp->debugOverlay, &shaders.stages[0], &shaders.stages[1], SwapchainFormat);
 }
 
-static bool reloadDebugUi(App *pApp, ShaderArena *pArena)
+static bool reloadDebugUi(App *pApp, Arena *pArena)
 {
     if (!pApp->hasDebugUi)
     {

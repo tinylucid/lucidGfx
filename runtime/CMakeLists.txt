@@ -98,6 +98,7 @@ add_custom_command(
 # lucidGfx runtime executable
 add_executable(lucid_runtime
     src/main.cpp
+    src/arena.cpp
     src/platform_linux.cpp
     src/gfx.cpp
     src/debugOverlay.cpp

@@ -34,9 +34,9 @@
 
 ### Cooker (Headless CLI + Build Script)
 
-* \[ \] Define `shared/baseTypes.h` (`AssetBlobHeader` with magic/version/payload size) and `shared/gpuAbi.h` (`GpuVisibleCluster`, `InstanceData`, per-pass `Params`).
+* \[x\] Define `shared/baseTypes.h` (`AssetBlobHeader` with magic/version/payload size) and `shared/gpuAbi.h` (`GpuVisibleCluster`, `GpuInstanceData`, per-pass `Params`).
 
-* \[ \] Build `shadercook`: invokes `slangc` with `-depfile` and `-reflection-json`, strips JSON into a tiny binary header (stage, entry point, `[numthreads]`, push size), and prepends it to the SPIR-V bytecode (`.shdr`).
+* \[x\] Build `shadercook`: invokes `slangc` with `-depfile` and `-reflection-json`, strips JSON into a tiny binary header (stage, entry point, `[numthreads]`, push size), and prepends it to the SPIR-V bytecode (`.shdr`).
 
 * \[x\] Build `meshcook`: reads `.obj` (`fast_obj`), builds the meshlets of every LOD via `meshoptimizer` (64 vertices / 124 triangles), and writes a flat, 16-byte aligned `.meshbin` (meshlet headers, bounds, LOD groups, vertices, meshlet vertex indices, and triangles packed as one `u32` each to avoid 8-bit storage). Smooth normals are generated when the source has none.
 
@@ -48,7 +48,7 @@
 
 * \[x\] Initialize Vulkan 1.4 on RADV + WSI swapchain and global `VK_EXT_descriptor_heap`. Shaders index it directly with Slang's `ResourceDescriptorHeap` (`spvDescriptorHeapEXT`, needs `VK_KHR_shader_untyped_pointers`), without descriptor sets or binding mappings.
 
-* \[ \] Move all runtime allocations into a single `mmap` arena.
+* \[x\] Move all runtime allocations into a single `mmap` arena.
 
 * \[x\] Implement `VK_EXT_shader_object` loading from `.shdr` (use `VK_SHADER_CREATE_LINK_STAGE_BIT_EXT` for mesh + fragment stages).
 
