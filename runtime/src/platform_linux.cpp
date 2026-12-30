@@ -991,6 +991,40 @@ PlatformResult platformReadEntireFile(const char *pPath, void *pDstBuffer, u64 d
     return PlatformResult::Success;
 }
 
+PlatformResult platformReadFileRange(const char *pPath, u64 offsetBytes, void *pDst, u64 sizeBytes)
+{
+    if ((pPath == nullptr) || (pDst == nullptr))
+    {
+        return PlatformResult::InvalidArgument;
+    }
+
+    const i32 fd = open(pPath, O_RDONLY);
+    if (fd < 0)
+    {
+        return PlatformResult::IoError;
+    }
+
+    u8 *pDstBytes = static_cast<u8*>(pDst);
+    u64 readBytes = 0u;
+    while (readBytes < sizeBytes)
+    {
+        const isize result = pread(fd, pDstBytes + readBytes, static_cast<usize>(sizeBytes - readBytes),
+                                   static_cast<off_t>(offsetBytes + readBytes));
+        if ((result < 0) && (errno == EINTR))
+        {
+            continue;
+        }
+        if (result <= 0)
+        {
+            break;
+        }
+        readBytes += static_cast<u64>(result);
+    }
+
+    close(fd);
+    return (readBytes == sizeBytes) ? PlatformResult::Success : PlatformResult::IoError;
+}
+
 PlatformResult platformCreateDirWatch(const char *const *ppDirPaths, u32 dirCount, PlatformDirWatch *pOutWatch)
 {
     if ((ppDirPaths == nullptr) || (pOutWatch == nullptr))

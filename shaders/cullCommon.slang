@@ -73,29 +73,38 @@ static bool isOccluded(GpuMeshPassParams *pParams, GpuOcclusionView view, float3
     return nearestDepth < farthestDepth;
 }
 
-// Must be called by all lanes. One atomic per wave and counter keeps contention on the shared counters low.
-static void appendVisibleClusters(GpuMeshPassParams *pParams, GpuClusterDrawArgs *pDrawArgs, uint firstCluster,
-                                  bool isVisible, uint triangleCount, GpuInstanceData instance, uint instanceId,
-                                  uint meshletIndex)
+// Must be called by all lanes, with the same phase and bin. One atomic per wave and counter keeps contention on the
+// shared counters low.
+static void appendVisibleClusters(GpuMeshPassParams *pParams, uint phase, uint bin, bool isVisible, uint triangleCount,
+                                  GpuInstanceData instance, uint instanceId, uint meshletIndex)
 {
     uint waveCount = WaveActiveCountBits(isVisible);
     uint waveOffset = WavePrefixCountBits(isVisible);
-    uint waveTriangleCount = WaveActiveSum(triangleCount);
+    uint waveTriangleCount = WaveActiveSum(isVisible ? triangleCount : 0u);
     if (waveCount == 0u)
     {
         return;
     }
 
-    uint phaseOffset = 0u;
+    // The second phase continues the range of the bin where the first one has stopped.
+    GpuCullingState *pState = pParams->cullingStateBda;
+    uint drawIndex = (phase * GpuCullBinCount) + bin;
+    uint firstCluster = pState->drawArgs[bin].firstCluster;
+    if (phase > 0u)
+    {
+        firstCluster += pState->drawArgs[bin].clusterCount;
+    }
+
+    uint drawOffset = 0u;
     if (WaveIsFirstLane())
     {
-        InterlockedAdd(pDrawArgs->clusterCount, waveCount, phaseOffset);
-        InterlockedAdd(pDrawArgs->triangleCount, waveTriangleCount);
-        InterlockedMax(pDrawArgs->groupCountY,
-                       (phaseOffset + waveCount + GpuClusterGridWidth - 1u) / GpuClusterGridWidth);
-        InterlockedMax(pDrawArgs->firstCluster, firstCluster);
+        InterlockedAdd(pState->drawArgs[drawIndex].clusterCount, waveCount, drawOffset);
+        InterlockedAdd(pState->drawArgs[drawIndex].triangleCount, waveTriangleCount);
+        InterlockedMax(pState->drawArgs[drawIndex].groupCountY,
+                       (drawOffset + waveCount + GpuClusterGridWidth - 1u) / GpuClusterGridWidth);
+        InterlockedMax(pState->drawArgs[drawIndex].firstCluster, firstCluster);
     }
-    phaseOffset = WaveReadLaneFirst(phaseOffset);
+    drawOffset = WaveReadLaneFirst(drawOffset);
 
     if (isVisible)
     {
@@ -104,7 +113,7 @@ static void appendVisibleClusters(GpuMeshPassParams *pParams, GpuClusterDrawArgs
         cluster.instanceId = instanceId;
         cluster.localClusterIndex = meshletIndex;
         cluster.materialId = instance.materialId;
-        pParams->visibleClustersBda[firstCluster + phaseOffset + waveOffset] = cluster;
+        pParams->visibleClustersBda[firstCluster + drawOffset + waveOffset] = cluster;
     }
 }
 

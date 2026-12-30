@@ -26,13 +26,13 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 ├── shaders/                    # .slang sources & shared .slang headers (tracked in git)
 ├── runtime/                    # Vulkan 1.4 engine (strict cpp_coding_specification, zero STL/kitchen deps)
 │   ├── CMakeLists.txt
-│   └── src/                    # arena*, gfx*, platform*, meshPass*, orbitCamera*, debugUi*, debugOverlay*, stringUtil* modules; io* (Phase 3)
+│   └── src/                    # arena*, gfx*, platform*, meshPass*, orbitCamera*, texturePak*, debugUi*, debugOverlay*, stringUtil* modules; io* (Phase 3)
 ├── kitchen/                    # Offline asset manager & modular CLI cookers
 │   ├── CMakeLists.txt
 │   ├── common/                 # Binary blob writer, depfile emitter, xxHash3/BLAKE3
 │   ├── shadercook/             # CLI: wraps slangc + reflection JSON -> .shdr
 │   ├── meshcook/               # CLI: OBJ/glTF + meshoptimizer (clusterlod.h) -> .meshbin/.clod
-│   ├── texcook/                # CLI (Phase 2): images -> BC7/BC5/BC4 mip blobs
+│   ├── texcook/                # CLI: BC7 .dds textures of a glTF scene -> .texpak
 │   ├── pakcook/                # CLI (Phase 2/3): stitches blobs -> 4KB-aligned .pak
 │   └── dashboard/              # GUI + watcher (Phase 2): AssetCooker-style ImGui runner
 ├── scripts/                    # Developer scripts (GPU capture)
@@ -99,18 +99,19 @@ build/all-release/bin/meshcook --input assets/objs/NYMPH.OBJ --output cooked/nym
 build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...]
 ```
 
-Cook a glTF scene and run it. The Bistro comes from [zeux/niagara_bistro](https://github.com/zeux/niagara_bistro); its textures (2.3 GB) are not needed yet. A `.pak` must be the only argument:
+Cook a glTF scene and run it. The Bistro comes from [zeux/niagara_bistro](https://github.com/zeux/niagara_bistro); its textures take 2.3 GB. A `.pak` must be the only argument. The runtime looks for a `.texpak` with the same name next to it, and draws the scene without textures if there is none:
 
 ```bash
 build/all-release/bin/meshcook --input assets/niagara_bistro/bistro.gltf --output cooked/bistro.pak --stats
+build/all-release/bin/texcook --input assets/niagara_bistro/bistro.gltf --output cooked/bistro.texpak --stats
 build/all-release/bin/lucid_runtime cooked/bistro.pak
 ```
 
-Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level, material id. `V` cycles the present mode.
+Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level, material id, depth pyramid, base color. `V` cycles the present mode.
 
 `F1` toggles the debug text (debug builds only). `F2` toggles the debug UI, a sidebar with tabs for GPU time per pass, cluster and triangle counts, LOD error threshold and modes. Drag its left edge to resize it. The UI is in every build, because release builds are the ones to profile. Both are hidden at startup.
 
-A new `.meshbin` version makes the runtime reject older files; recook the meshes then.
+A new `.meshbin`, `.pak` or `.texpak` version makes the runtime reject older files; recook them then. Recook both files of a scene when its list of textures changes, because materials refer to textures by index.
 
 Debug builds of `lucid_runtime` pick up recooked shaders while running. After changing `shared/gpuAbi.h`, rebuild and restart the runtime as well: its C++ structs would no longer match the reloaded shaders.
 
@@ -182,11 +183,8 @@ Located via `PATH` or environment variables (`VULKAN_SDK`):
 
    * Archive pack: `pakcook` concatenates `intermediate/*.clod` into a 4 KB-aligned `cooked/geometry.pak` with the global Group Table and LOD DAG header.
 
-3. **Textures (`texcook`** $\rightarrow$ **`pakcook`):**
-
-   * Per-asset cook: source images $\rightarrow$ `intermediate/*.texbin` (BCn mip chains).
-
-   * Archive pack: `pakcook` packs into a separate 4 KB-aligned `cooked/textures.pak` so texture edits never trigger a geometry repack.
+3. **Textures (`texcook`):**
+   `assets/*.gltf` $\rightarrow$ its BC7 `.dds` files with their mip chains $\rightarrow$ one 4 KB-aligned `cooked/*.texpak` per scene, separate from the geometry `.pak` so that texture edits never trigger a geometry repack. Encoding other image formats is still open.
 
 4. **Runtime Consumption:**
    `runtime` (debug builds) watches `cooked/shaders/` via non-blocking `inotify` for live `VkShaderEXT` hot-swapping, loads small archive headers/root LODs at startup, and streams 4 KB-aligned payloads from `cooked/*.pak` via `io_uring` (`O_DIRECT`, registered fixed buffers/files).

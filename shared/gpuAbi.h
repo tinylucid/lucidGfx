@@ -33,7 +33,11 @@ GPU_CONSTEXPR u32 GpuShadingModeNormal = 3u;
 GPU_CONSTEXPR u32 GpuShadingModeLodLevel = 4u;
 GPU_CONSTEXPR u32 GpuShadingModeMaterialId = 5u;
 GPU_CONSTEXPR u32 GpuShadingModeDepthPyramid = 6u;
-GPU_CONSTEXPR u32 GpuShadingModeCount = 7u;
+GPU_CONSTEXPR u32 GpuShadingModeBaseColor = 7u;
+GPU_CONSTEXPR u32 GpuShadingModeCount = 8u;
+
+GPU_CONSTEXPR u32 GpuInvalidTexture = 0xFFFFFFFFu;
+GPU_CONSTEXPR u32 GpuSamplerMaterial = 0u; // Index into the sampler heap.
 
 // The depth pyramid is built in tiles of source pixels, one compute group each, and a single group reduces all tiles
 // further. A texel of mip m covers 2^(m + GpuPyramidFirstShift) pixels per axis: finer ones cost more than they cull.
@@ -47,6 +51,13 @@ GPU_CONSTEXPR u32 GpuPyramidMaxMips = 11u; // One texel covers all tiles.
 GPU_CONSTEXPR u32 GpuMeshPassFlagTestPreviousPyramid = 1u << 0u;
 
 GPU_CONSTEXPR u32 GpuCullPhaseCount = 2u;
+
+// Clusters are drawn separately depending on their material. Each bin has its own range of the visible cluster list.
+GPU_CONSTEXPR u32 GpuCullBinOpaque = 0u;
+GPU_CONSTEXPR u32 GpuCullBinMasked = 1u;      // Discards pixels by alpha.
+GPU_CONSTEXPR u32 GpuCullBinTransparent = 2u; // Blended after shading; hides nothing.
+GPU_CONSTEXPR u32 GpuCullBinCount = 3u;
+GPU_CONSTEXPR u32 GpuCullDrawCount = GpuCullPhaseCount * GpuCullBinCount;
 
 // GpuInstanceData::flags bits.
 GPU_CONSTEXPR u32 GpuInstanceFlagDoubleSided = 1u << 0u;
@@ -182,6 +193,25 @@ struct GPU_ALIGN(16) GpuMeshData
     float boundsRadius;
 };
 
+// 80 bytes: see AssetPakMaterial. The texture indices refer to the descriptor heap, or are GpuInvalidTexture.
+struct GPU_ALIGN(16) GpuMaterial
+{
+    GpuFloat4 diffuseAndAlpha;
+    GpuFloat4 specularAndGlossiness;
+    float emissiveR;
+    float emissiveG;
+    float emissiveB;
+    float alphaCutoff;
+    float transmission;
+    u32 diffuseTextureIndex;
+    u32 specularTextureIndex;
+    u32 normalTextureIndex;
+    u32 emissiveTextureIndex;
+    u32 pad0;
+    u32 pad1;
+    u32 pad2;
+};
+
 // 80 bytes: localToRelative holds the rows of the 3x4 transform from mesh space to camera-relative world space
 // (uniform scale, rotation and translation only).
 struct GPU_ALIGN(16) GpuInstanceData
@@ -191,9 +221,9 @@ struct GPU_ALIGN(16) GpuInstanceData
     float scale;
     u32 materialId;
     u32 flags;
+    u32 cullBin; // GpuCullBin*
     u32 pad0;
     u32 pad1;
-    u32 pad2;
 };
 
 // 16 bytes: a run of up to GpuCullGroupSize meshlets of one instance, culled by one compute group.
@@ -205,14 +235,14 @@ struct GPU_ALIGN(16) GpuCullTask
     u32 pad0;
 };
 
-// 32 bytes: indirect mesh draw of one culling phase. Starts with VkDrawMeshTasksIndirectCommandEXT.
+// 32 bytes: indirect mesh draw of one culling phase and bin. Starts with VkDrawMeshTasksIndirectCommandEXT.
 struct GPU_ALIGN(16) GpuClusterDrawArgs
 {
     u32 groupCountX;
     u32 groupCountY;
     u32 groupCountZ;
     u32 clusterCount;
-    u32 firstCluster; // Offset of this phase in the visible cluster list.
+    u32 firstCluster; // Offset of this draw in the visible cluster list.
     u32 triangleCount; // Statistics only.
     u32 pad1;
     u32 pad2;
@@ -225,10 +255,10 @@ struct GpuRetestCluster
     u32 meshletIndex;
 };
 
-// 96 bytes: everything that culling writes besides the cluster lists. Exists once, in VRAM.
+// 224 bytes: everything that culling writes besides the cluster lists. Exists once, in VRAM.
 struct GPU_ALIGN(16) GpuCullingState
 {
-    GpuClusterDrawArgs drawArgs[GpuCullPhaseCount];
+    GpuClusterDrawArgs drawArgs[GpuCullDrawCount]; // All bins of the first phase, then those of the second.
     u32 retestGroupCountX; // Starts with VkDispatchIndirectCommand.
     u32 retestGroupCountY;
     u32 retestGroupCountZ;
@@ -263,12 +293,12 @@ struct GPU_ALIGN(16) GpuDepthPyramidParams
     GPU_PTR(u32) finishedGroupCountBda;
 };
 
-// 416 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
+// 432 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
 struct GPU_ALIGN(16) GpuMeshPassParams
 {
     GPU_PTR(GpuInstanceData) instancesBda;
     GPU_PTR(GpuVisibleCluster) visibleClustersBda;
-    GPU_PTR(GpuClusterDrawArgs) drawArgsBda;
+    GPU_PTR(GpuClusterDrawArgs) drawArgsBda; // Of the current draw.
     u32 shadingMode;
     u32 flags;
     GpuFloat4 relativeToClip[4];  // Matrix rows.
@@ -289,6 +319,8 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     u32 pad0;
     GpuOcclusionView currentView;
     GpuOcclusionView previousView;
+    GPU_PTR(GpuMaterial) materialsBda;
+    u64 pad1;
 };
 
 // 32 bytes: single GPU-driven debug text glyph or solid rectangle (glyphIndex == 0xFFFFFFFF).
@@ -350,10 +382,11 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuInstanceData) == 80u, "GpuInstanceData must be 80 bytes.");
     static_assert(sizeof(GpuClusterDrawArgs) == 32u, "GpuClusterDrawArgs must be 32 bytes.");
     static_assert(sizeof(GpuRetestCluster) == 8u, "GpuRetestCluster must be 8 bytes.");
-    static_assert(sizeof(GpuCullingState) == 96u, "GpuCullingState must be 96 bytes.");
+    static_assert(sizeof(GpuCullingState) == 224u, "GpuCullingState must be 224 bytes.");
     static_assert(sizeof(GpuOcclusionView) == 64u, "GpuOcclusionView must be 64 bytes.");
     static_assert(sizeof(GpuDepthPyramidParams) == 48u, "GpuDepthPyramidParams must be 48 bytes.");
-    static_assert(sizeof(GpuMeshPassParams) == 416u, "GpuMeshPassParams must be 416 bytes.");
+    static_assert(sizeof(GpuMeshPassParams) == 432u, "GpuMeshPassParams must be 432 bytes.");
+    static_assert(sizeof(GpuMaterial) == 80u, "GpuMaterial must be 80 bytes.");
     static_assert(sizeof(GpuCullTask) == 16u, "GpuCullTask must be 16 bytes.");
     static_assert(sizeof(GpuDebugTextGlyph) == 32u, "GpuDebugTextGlyph must be 32 bytes.");
     static_assert(sizeof(GpuDebugTextParams) == 32u, "GpuDebugTextParams must be 32 bytes.");

@@ -53,6 +53,8 @@ struct DebugUiStats
     u32 renderedTriangleCount;
     u64 sourceTriangleCount;
     u32 lodLevelCount;
+    u32 textureCount;
+    u64 textureSizeBytes;
     const char *const *ppPresentModeNames;
     u32 presentModeCount;
 };

@@ -78,13 +78,15 @@
 
 * \[x\] Add `cgltf` ingestion to `meshcook` (preserving instancing and material IDs) plus a final pack step emitting one 4 KB-aligned `.pak` per scene. Instances have uniform scale only; other stretching is baked into copies of the mesh.
 
-* \[ \] Add `texcook` CLI (BC7/BC5/BC4 encoding + mip chain generation) packing into a separate `textures.pak` so texture edits never repack geometry.
+* \[x\] Add `texcook` CLI packing all textures of a glTF scene into a separate `.texpak`, so texture edits never repack geometry. It takes BC7 `.dds` files with complete mip chains, which is what the Bistro ships with.
+
+* \[ \] Add BC7/BC5/BC4 encoding + mip chain generation to `texcook`, once a scene comes with uncompressed images.
 
 * \[ \] Build the Linux ImGui cooker dashboard inspired by [jlaumon/AssetCooker](https://github.com/jlaumon/AssetCooker): `inotify` live watching, fast startup scan (`getdents64` + `statx` + xxHash3/BLAKE3 cache), and rule-based dispatch of `meshcook`, `texcook`, and `shadercook`.
 
 ### Runtime Upgrades
 
-* \[x\] **Scene Loading:** load a `.pak` with thousands of instances. Culling is one dispatch over a fixed list of `GpuCullTask`s (64 clusters of one instance each) and rejects whole instances outside the view first. Alpha-masked and blended materials are drawn as opaque until textures exist.
+* \[x\] **Scene Loading:** load a `.pak` with thousands of instances. Culling is one dispatch over a fixed list of `GpuCullTask`s (64 clusters of one instance each) and rejects whole instances outside the view first.
 
 * \[x\] **Two-Pass Reverse-Z HZB Culling:** both phases append to one `GpuVisibleCluster` list, so indices stay unique, and each phase has its own `GpuClusterDrawArgs` with a `firstCluster` offset.
 
@@ -102,11 +104,15 @@
 
   The state that culling writes lives once in VRAM. Host-written data stays double buffered: last frame's camera is copied into the current slot instead of being read from the other one, which the CPU may already be writing.
 
+* \[x\] **Materials & Textures:** all textures are resident with every mip (Bistro: 343 textures, 2.05 GB) and sampled through the descriptor heap. Materials are specular-glossiness, as in the Bistro; metallic-roughness factors are converted while cooking, but metallic-roughness textures are not supported yet. Tangents are derived from each triangle's texture coordinates instead of being stored, which assumes normal maps along `+U`/`+V`.
+
+  Culling sorts clusters into three bins with one indirect draw each per phase: opaque, alpha-masked (fragment `discard`), and transparent. Transparent clusters write neither depth nor the vis buffer, so they never occlude; they are blended after shading, unsorted.
+
 * \[ \] **Compute Forward+ Shading:**
 
-  * Implement analytic perspective-correct barycentrics and screen-space UV partial derivatives (`du/dx`, `du/dy`, `dv/dx`, `dv/dy`) in the compute shader, feeding `SampleGrad()` via descriptor heap indices.
+  * \[x\] Implement analytic perspective-correct barycentrics and screen-space UV partial derivatives (`du/dx`, `du/dy`, `dv/dx`, `dv/dy`) in the compute shader, feeding `SampleGrad()` via descriptor heap indices.
 
-  * Start with a flat BDA light loop, then add a `16x16` compute tile light-culling pass (LDS min/max depth reduction from finished depth buffer).
+  * \[ \] Start with a flat BDA light loop, then add a `16x16` compute tile light-culling pass (LDS min/max depth reduction from finished depth buffer).
 
 * \[ \] **Discrete Texture Mip Streaming:**
 

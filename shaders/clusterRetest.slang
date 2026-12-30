@@ -20,8 +20,9 @@ void retestMain(uint listIndex : SV_DispatchThreadID, uniform GpuMeshPassParams 
         triangleCount = isVisible ? gpuGetMeshletTriangleCount(meshlet.vertexAndTriCount) : 0u;
     }
 
-    // The clusters of the first phase come first in the shared list.
-    uint firstCluster = pState->drawArgs[0].clusterCount;
-    appendVisibleClusters(pParams, pParams->drawArgsBda, firstCluster, isVisible, triangleCount, instance,
-                          cluster.instanceId, cluster.meshletIndex);
+    for (uint bin = 0u; bin < GpuCullBinCount; bin += 1u)
+    {
+        appendVisibleClusters(pParams, 1u, bin, isVisible && (instance.cullBin == bin), triangleCount, instance,
+                              cluster.instanceId, cluster.meshletIndex);
+    }
 }

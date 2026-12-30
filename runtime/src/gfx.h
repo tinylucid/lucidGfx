@@ -11,7 +11,7 @@
 
 constexpr u32 GfxTimestampSlots = 4u;
 constexpr u32 GfxTimestampsPerSlot = 16u;
-constexpr u32 GfxMaxTextureMips = 12u;
+constexpr u32 GfxMaxTextureMips = 13u; // 4096x4096.
 
 struct GfxDevice;
 struct GfxCommandPool;
@@ -56,8 +56,10 @@ enum class GfxFormat : u32
     Rg32Uint = 5u,
     Rgba16Float = 6u,
     R32Float = 7u,
-    Undefined = 8u,
-    Count = 9u
+    Bc7Unorm = 8u,
+    Bc7Srgb = 9u,
+    Undefined = 10u,
+    Count = 11u
 };
 
 enum class GfxLoadOp : u32
@@ -106,7 +108,8 @@ enum GfxTextureUsage : u32
     GfxTextureUsageDepthTarget = 1u << 1u,
     GfxTextureUsageSampled = 1u << 2u,
     GfxTextureUsageStorage = 1u << 3u,
-    GfxTextureUsageBlitSource = 1u << 4u
+    GfxTextureUsageBlitSource = 1u << 4u,
+    GfxTextureUsageCopyTarget = 1u << 5u
 };
 
 // Bitmask of the work a barrier waits for or protects.
@@ -119,7 +122,15 @@ enum GfxStage : u32
     GfxStageBlit = 1u << 4u,
     GfxStageHost = 1u << 5u,
     GfxStageAll = 1u << 6u,
-    GfxStageCopy = 1u << 7u
+    GfxStageCopy = 1u << 7u,
+    GfxStageFragment = 1u << 8u
+};
+
+// Index into the global sampler heap, for SamplerDescriptorHeap in shaders.
+enum class GfxSampler : u32
+{
+    AnisotropicRepeat = 0u,
+    Count = 1u
 };
 
 struct GfxTextureDesc
@@ -261,6 +272,9 @@ void gfxCopyGpuHeap(GfxCommandBuffer *pCommands, const GfxGpuHeap *pDst, u64 dst
 [[nodiscard]] GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands,
                                               const GfxTextureDesc *pDesc);
 void gfxDestroyTexture(GfxRenderView *pTexture);
+// Copies one whole mip of tightly packed texels. The offset must be a multiple of 16.
+void gfxCopyHeapToTexture(GfxCommandBuffer *pCommands, const GfxRenderView *pDst, u32 mip, const GfxGpuHeap *pSrc,
+                          u64 srcOffsetBytes);
 // Indices into the global descriptor heap, for ResourceDescriptorHeap in shaders. The sampled descriptor covers all
 // mips. Storage descriptors cover one mip each and are consecutive.
 [[nodiscard]] u32 gfxGetSampledIndex(const GfxRenderView *pTexture);

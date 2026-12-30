@@ -11,6 +11,7 @@
 
 
 static constexpr f64 ShearTolerance = 1.0e-3;
+static constexpr f32 DielectricSpecular = 0.04f;
 static constexpr f64 StretchStep = 1.0e-4; // Stretches that round to the same step share a mesh.
 
 struct NodeTransform
@@ -32,7 +33,10 @@ struct ImportState
 };
 
 static bool convertScene(const cgltf_data &data, SourceScene *pOutScene);
-static void addMaterials(const cgltf_data &data, SourceScene *pOutScene);
+static bool addMaterials(const cgltf_data &data, SourceScene *pOutScene);
+static bool convertMaterial(const cgltf_data &data, const cgltf_material &source, AssetPakMaterial *pOutMaterial);
+static AssetPakMaterial makeDefaultMaterial();
+static bool convertTexture(const cgltf_data &data, const cgltf_texture_view &view, u32 *pOutTexture);
 static bool convertPrimitive(const cgltf_primitive &primitive, IndexedMesh *pOutMesh);
 static bool readAttribute(const cgltf_accessor *pAccessor, usize vertexCount, u32 componentCount,
                           std::vector<f32> *pOutValues);
@@ -77,7 +81,11 @@ static bool convertScene(const cgltf_data &data, SourceScene *pOutScene)
         return false;
     }
 
-    addMaterials(data, pOutScene);
+    pOutScene->textureCount = static_cast<u32>(data.textures_count);
+    if (!addMaterials(data, pOutScene))
+    {
+        return false;
+    }
     ImportState state{};
     state.pData = &data;
     state.pScene = pOutScene;
@@ -98,18 +106,93 @@ static bool convertScene(const cgltf_data &data, SourceScene *pOutScene)
 }
 
 // Keeps the indices of the file. A default material for primitives without one follows at the end.
-static void addMaterials(const cgltf_data &data, SourceScene *pOutScene)
+static bool addMaterials(const cgltf_data &data, SourceScene *pOutScene)
 {
     for (usize i = 0u; i < data.materials_count; i += 1u)
     {
-        const cgltf_material &source = data.materials[i];
         AssetPakMaterial material{};
-        material.flags |= source.double_sided ? AssetMaterialFlagDoubleSided : 0u;
-        material.flags |= (source.alpha_mode == cgltf_alpha_mode_mask) ? AssetMaterialFlagAlphaMask : 0u;
-        material.flags |= (source.alpha_mode == cgltf_alpha_mode_blend) ? AssetMaterialFlagAlphaBlend : 0u;
+        if (!convertMaterial(data, data.materials[i], &material))
+        {
+            fprintf(stderr, "Material '%s' uses a second set of texture coordinates or texture transforms.\n",
+                    (data.materials[i].name != nullptr) ? data.materials[i].name : "");
+            return false;
+        }
         pOutScene->materials.push_back(material);
     }
-    pOutScene->materials.push_back(AssetPakMaterial{});
+    pOutScene->materials.push_back(makeDefaultMaterial());
+    return true;
+}
+
+static bool convertMaterial(const cgltf_data &data, const cgltf_material &source, AssetPakMaterial *pOutMaterial)
+{
+    AssetPakMaterial material = makeDefaultMaterial();
+    material.alphaCutoff = source.alpha_cutoff;
+    material.transmission = source.has_transmission ? source.transmission.transmission_factor : 0.0f;
+    material.flags |= source.double_sided ? AssetMaterialFlagDoubleSided : 0u;
+    material.flags |= (source.alpha_mode == cgltf_alpha_mode_mask) ? AssetMaterialFlagAlphaMask : 0u;
+    material.flags |= (source.alpha_mode == cgltf_alpha_mode_blend) ? AssetMaterialFlagAlphaBlend : 0u;
+    memcpy(material.emissive, source.emissive_factor, sizeof(material.emissive));
+
+    bool ok = convertTexture(data, source.normal_texture, &material.normalTexture) &&
+              convertTexture(data, source.emissive_texture, &material.emissiveTexture);
+    if (source.has_pbr_specular_glossiness)
+    {
+        const cgltf_pbr_specular_glossiness &pbr = source.pbr_specular_glossiness;
+        memcpy(material.diffuse, pbr.diffuse_factor, sizeof(material.diffuse));
+        memcpy(material.specular, pbr.specular_factor, sizeof(material.specular));
+        material.alpha = pbr.diffuse_factor[3];
+        material.glossiness = pbr.glossiness_factor;
+        ok = ok && convertTexture(data, pbr.diffuse_texture, &material.diffuseTexture) &&
+             convertTexture(data, pbr.specular_glossiness_texture, &material.specularTexture);
+    }
+    else if (source.has_pbr_metallic_roughness)
+    {
+        // The factors convert exactly. A metallic-roughness texture would need another shader path.
+        const cgltf_pbr_metallic_roughness &pbr = source.pbr_metallic_roughness;
+        for (u32 i = 0u; i < 3u; i += 1u)
+        {
+            material.diffuse[i] = pbr.base_color_factor[i] * (1.0f - pbr.metallic_factor);
+            material.specular[i] = (DielectricSpecular * (1.0f - pbr.metallic_factor)) +
+                                   (pbr.base_color_factor[i] * pbr.metallic_factor);
+        }
+        material.alpha = pbr.base_color_factor[3];
+        material.glossiness = 1.0f - pbr.roughness_factor;
+        ok = ok && convertTexture(data, pbr.base_color_texture, &material.diffuseTexture);
+        if (pbr.metallic_roughness_texture.texture != nullptr)
+        {
+            fprintf(stderr, "Warning: ignoring the metallic-roughness texture of material '%s'.\n",
+                    (source.name != nullptr) ? source.name : "");
+        }
+    }
+
+    *pOutMaterial = material;
+    return ok;
+}
+
+static AssetPakMaterial makeDefaultMaterial()
+{
+    AssetPakMaterial material{};
+    for (u32 i = 0u; i < 3u; i += 1u)
+    {
+        material.diffuse[i] = 1.0f;
+        material.specular[i] = DielectricSpecular;
+    }
+    material.alpha = 1.0f;
+    material.diffuseTexture = AssetInvalidTexture;
+    material.specularTexture = AssetInvalidTexture;
+    material.normalTexture = AssetInvalidTexture;
+    material.emissiveTexture = AssetInvalidTexture;
+    return material;
+}
+
+static bool convertTexture(const cgltf_data &data, const cgltf_texture_view &view, u32 *pOutTexture)
+{
+    if (view.texture == nullptr)
+    {
+        return true;
+    }
+    *pOutTexture = static_cast<u32>(cgltf_texture_index(&data, view.texture));
+    return (view.texcoord == 0) && !view.has_transform;
 }
 
 static bool convertPrimitive(const cgltf_primitive &primitive, IndexedMesh *pOutMesh)

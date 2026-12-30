@@ -65,6 +65,9 @@ void platformMemoryFree(void *pPtr, u64 sizeBytes);
 [[nodiscard]] PlatformResult platformReadEntireFile(const char *pPath, void *pDstBuffer, u64 dstCapacityBytes,
                                                     u64 alignment, u8 **ppOutData, u64 *pOutSizeBytes);
 
+// Reads exactly sizeBytes from the middle of a file.
+[[nodiscard]] PlatformResult platformReadFileRange(const char *pPath, u64 offsetBytes, void *pDst, u64 sizeBytes);
+
 // Reports files moved into the given directories. Succeeds if at least one directory can be watched.
 [[nodiscard]] PlatformResult platformCreateDirWatch(const char *const *ppDirPaths, u32 dirCount,
                                                     PlatformDirWatch *pOutWatch);

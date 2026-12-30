@@ -70,3 +70,20 @@ bool stringConcatBounded(char *pDst, u32 dstCapacity, const char *pA, const char
     stringCopyBounded(pDst + lengthA, dstCapacity - lengthA, pB);
     return (stringLength(pA) + stringLength(pB)) < dstCapacity;
 }
+
+bool stringReplaceEnding(char *pDst, u32 dstCapacity, const char *pText, const char *pEnding, const char *pNewEnding)
+{
+    if (!stringEndsWith(pText, pEnding))
+    {
+        return false;
+    }
+
+    const usize keptLength = stringLength(pText) - stringLength(pEnding);
+    if ((pDst == nullptr) || ((keptLength + stringLength(pNewEnding)) >= dstCapacity))
+    {
+        return false;
+    }
+    stringCopyBounded(pDst, static_cast<u32>(keptLength) + 1u, pText);
+    stringCopyBounded(pDst + keptLength, dstCapacity - static_cast<u32>(keptLength), pNewEnding);
+    return true;
+}

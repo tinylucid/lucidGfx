@@ -123,7 +123,18 @@ target_include_directories(meshcook SYSTEM PRIVATE
 )
 target_compile_options(meshcook PRIVATE -Wall -Wextra)
 
+# CLI: textures of a .gltf -> .texpak
+add_executable(texcook
+    texcook/main.cpp
+    texcook/ddsImport.cpp
+)
+target_link_libraries(texcook PRIVATE
+    lucid_shared
+    lucid_kitchen_common
+    lucid_cgltf
+)
+target_compile_options(texcook PRIVATE -Wall -Wextra)
+
 # Phase 2 targets slot in here:
-#   - texcook   (bc7enc_rdo + stb_image -> BC7/BC5/BC4 mip blobs)
 #   - pakcook   (stitches per-asset blobs -> 4KB-aligned .pak)
 #   - dashboard (ImGui + inotify runner invoking the CLIs above)

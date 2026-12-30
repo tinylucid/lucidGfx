@@ -34,7 +34,7 @@ static constexpr f32 MaxLodErrorPixels = 32.0f;
 static constexpr f64 NanosPerMilli = 1000000.0;
 
 static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triangle ID", "Normal", "LOD Level",
-                                                      "Material ID", "Depth Pyramid" };
+                                                      "Material ID", "Depth Pyramid", "Base Color" };
 static_assert(ARRAY_COUNT(ShadingModeNames) == GpuShadingModeCount, "Every shading mode needs a name.");
 
 static_assert(sizeof(ImDrawVert) == sizeof(GpuDebugUiVertex), "GpuDebugUiVertex must match ImDrawVert.");
@@ -667,6 +667,12 @@ static void buildGeometry(const DebugUiStats &stats, DebugUiSettings *pSettings)
 
     beginRow("LOD Levels");
     ImGui::Text("%u", stats.lodLevelCount);
+
+    if (stats.textureCount > 0u)
+    {
+        beginRow("Textures");
+        ImGui::Text("%u, %.2f GB", stats.textureCount, static_cast<f64>(stats.textureSizeBytes) / 1000000000.0);
+    }
 
     beginRow("LOD Error");
     buildLodErrorSlider(&pSettings->lodErrorPixels);

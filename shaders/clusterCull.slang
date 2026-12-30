@@ -71,6 +71,6 @@ void cullMain(uint taskIndex : SV_GroupID, uint threadIndex : SV_GroupThreadID, 
     }
 
     appendRetestClusters(pParams, needsRetest, task.instanceId, meshletIndex);
-    appendVisibleClusters(pParams, pParams->drawArgsBda, 0u, isVisible, triangleCount, instance, task.instanceId,
+    appendVisibleClusters(pParams, 0u, instance.cullBin, isVisible, triangleCount, instance, task.instanceId,
                           meshletIndex);
 }

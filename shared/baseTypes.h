@@ -47,10 +47,12 @@ constexpr u64 alignUp64(u64 value, u64 alignment)
 constexpr u32 AssetMagicShdr = 0x52444853u; // 'SHDR'
 constexpr u32 AssetMagicMesh = 0x4853454Du; // 'MESH'
 constexpr u32 AssetMagicPak = 0x4B415047u;  // 'GPAK'
+constexpr u32 AssetMagicTexturePak = 0x4B415054u; // 'TPAK'
 
 constexpr u32 AssetFormatVersionShdr = 2u;
 constexpr u32 AssetFormatVersionMesh = 3u;
-constexpr u32 AssetFormatVersionPak = 1u;
+constexpr u32 AssetFormatVersionPak = 2u;
+constexpr u32 AssetFormatVersionTexturePak = 1u;
 
 constexpr u32 AssetDiskAlignmentBytes = 4096u;
 constexpr u32 AssetGpuAlignmentBytes = 16u;
@@ -135,13 +137,28 @@ struct alignas(16) AssetPakMesh
 
 static_assert(sizeof(AssetPakMesh) == 16u, "AssetPakMesh must be 16 bytes.");
 
+constexpr u32 AssetInvalidTexture = 0xFFFFFFFFu;
+
+// Specular-glossiness material. Textures are multiplied by the factors and are indices into the texture pak that was
+// cooked from the same scene, or AssetInvalidTexture.
 struct alignas(16) AssetPakMaterial
 {
+    f32 diffuse[3];
+    f32 alpha;
+    f32 specular[3];
+    f32 glossiness;
+    f32 emissive[3];
+    f32 alphaCutoff;
+    f32 transmission; // Part of the light that passes through, like glass.
     u32 flags;
-    u32 reserved[3];
+    u32 diffuseTexture;    // Alpha in a.
+    u32 specularTexture;   // Glossiness in a.
+    u32 normalTexture;
+    u32 emissiveTexture;
+    u32 reserved[2];
 };
 
-static_assert(sizeof(AssetPakMaterial) == 16u, "AssetPakMaterial must be 16 bytes.");
+static_assert(sizeof(AssetPakMaterial) == 80u, "AssetPakMaterial must be 80 bytes.");
 
 // World transform: scale, then rotation, then translation.
 struct alignas(16) AssetPakInstance
@@ -172,10 +189,50 @@ struct alignas(16) AssetPakHeader
     f64 cameraPosition[3];
     f32 cameraRotation[4]; // Unit quaternion, xyzw. The camera looks along its -Z axis.
     f32 boundsRadius;
-    u32 reserved[3];
+    u32 textureCount; // In the texture pak of the same scene.
+    u32 reserved[2];
 };
 
 static_assert(sizeof(AssetPakHeader) == 160u, "AssetPakHeader must be 160 bytes.");
+
+enum class AssetTextureFormat : u32
+{
+    Bc7Unorm = 0u,
+    Bc7Srgb = 1u,
+    Count = 2u
+};
+
+// The mips follow each other without padding, largest first. The data is aligned to AssetDiskAlignmentBytes.
+struct alignas(16) AssetTexture
+{
+    u64 offsetBytes;
+    u64 sizeBytes;
+    u32 width;
+    u32 height;
+    u32 mipCount;
+    u32 format; // AssetTextureFormat
+};
+
+static_assert(sizeof(AssetTexture) == 32u, "AssetTexture must be 32 bytes.");
+
+// Textures of a scene, kept apart from its geometry so that neither needs repacking when the other changes.
+struct alignas(16) AssetTexturePakHeader
+{
+    AssetBlobHeader blob;
+    u64 texturesOffsetBytes;
+    u32 textureCount;
+    u32 reserved;
+};
+
+static_assert(sizeof(AssetTexturePakHeader) == 48u, "AssetTexturePakHeader must be 48 bytes.");
+
+// All formats have 4x4 blocks of 16 bytes.
+constexpr u64 assetGetTextureMipSizeBytes(u32 width, u32 height, u32 mip)
+{
+    const u64 mipWidth = ((width >> mip) > 0u) ? (width >> mip) : 1u;
+    const u64 mipHeight = ((height >> mip) > 0u) ? (height >> mip) : 1u;
+    return ((mipWidth + 3u) / 4u) * ((mipHeight + 3u) / 4u) * 16u;
+}
 
 inline bool assetValidateBlobHeader(const AssetBlobHeader *pHeader, u32 expectedMagic, u32 expectedVersion,
                                     u32 expectedHeaderSize, u64 totalFileBytes)

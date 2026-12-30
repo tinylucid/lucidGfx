@@ -2,6 +2,7 @@
 
 #include "runtime/src/arena.h"
 #include "runtime/src/gfx.h"
+#include "runtime/src/texturePak.h"
 #include "shared/baseTypes.h"
 #include "shared/gpuAbi.h"
 
@@ -16,7 +17,8 @@ constexpr u32 MeshPassMaxMeshes = 4096u;
 constexpr u32 MeshPassMaxInstances = 16384u;
 constexpr u32 MeshPassMaxCullTasks = 65535u; // Largest dispatch that every device supports.
 constexpr u32 MeshPassMaxVisibleClusters = 1u << 20u;
-constexpr u32 MeshPassTimestampCount = 6u; // After every pass listed at MeshPass; shading comes last.
+constexpr u32 MeshPassMaxMaterials = 1024u;
+constexpr u32 MeshPassTimestampCount = 7u; // After every pass listed at MeshPass.
 
 struct MeshPassInstance
 {
@@ -26,6 +28,7 @@ struct MeshPassInstance
     u32 meshIndex;
     u32 materialIndex;
     u32 flags; // GpuInstanceFlag*
+    u32 cullBin; // GpuCullBin*
 };
 
 struct MeshPassScene
@@ -58,7 +61,10 @@ struct MeshPassShaders
     GfxShaderStage depthPyramid;
     GfxShaderStage visibilityMesh;
     GfxShaderStage visibilityFragment;
+    GfxShaderStage maskedMesh;
+    GfxShaderStage maskedFragment;
     GfxShaderStage visibilityShade;
+    GfxShaderStage transparentFragment;
 };
 
 struct MeshPassPsos
@@ -67,7 +73,9 @@ struct MeshPassPsos
     GfxPso *pClusterRetest;
     GfxPso *pDepthPyramid;
     GfxPso *pVisibility;
+    GfxPso *pMasked;
     GfxPso *pShade;
+    GfxPso *pTransparent;
 };
 
 struct MeshPassMesh
@@ -107,11 +115,12 @@ struct MeshPassPyramidView
 // GPU-driven rendering through a visibility buffer with two-phase occlusion culling:
 //   1. Culling runs over a fixed list of tasks, each a run of clusters of one instance. It selects the LOD and appends
 //      the clusters that were not hidden in the last frame to a list, and the others to a retest list.
-//   2. One indirect mesh draw writes cluster and triangle ids plus depth.
+//   2. Indirect mesh draws write cluster and triangle ids plus depth, one for opaque and one for alpha-masked clusters.
 //   3. A pyramid of the farthest depths is built.
 //   4. The retest list is tested against it, and what is visible after all is appended to the first list.
-//   5. A second indirect draw adds those clusters.
+//   5. More indirect draws add those clusters.
 //   6. A compute pass shades every pixel from the ids.
+//   7. Transparent clusters are blended over the image, in no particular order.
 // The next frame reuses the pyramid. It lacks the clusters of step 5, which were too few in the Bistro to pay for a
 // rebuild. Heavier scenes may change that.
 struct MeshPass
@@ -126,6 +135,8 @@ struct MeshPass
     GfxGpuHeap geometryHeaps[MeshPassMaxFiles]{};
     GfxGpuHeap meshDataHeap{};
     GfxGpuHeap cullTaskHeap{};
+    GfxGpuHeap materialHeap{};
+    TexturePak textures{};
     GfxGpuHeap visibleClusterHeap{};
     GfxGpuHeap retestClusterHeap{};
     GfxGpuHeap cullingStateHeap{};
@@ -143,6 +154,8 @@ struct MeshPass
     u32 meshCount = 0u;
     u32 instanceCount = 0u;
     u32 cullTaskCount = 0u;
+    u32 firstClusters[GpuCullBinCount]{}; // Start of every bin in the visible cluster list.
+    bool hasClusters[GpuCullBinCount]{};
 };
 
 [[nodiscard]] bool meshPassCreate(GfxDevice *pDevice, Arena *pArena, const MeshPassShaders *pShaders,
@@ -150,9 +163,12 @@ struct MeshPass
 void meshPassDestroy(MeshPass *pPass);
 // Appends a .meshbin to pPass->pMeshes and uploads it to VRAM. Blocks until the upload has finished.
 [[nodiscard]] bool meshPassAddMesh(MeshPass *pPass, const char *pMeshPath);
-// Does the same for all meshes of a .pak. Writes its instances to pOutInstances, which must hold MeshPassMaxInstances.
-[[nodiscard]] bool meshPassAddScene(MeshPass *pPass, const char *pPakPath, MeshPassInstance *pOutInstances,
-                                    u32 *pOutInstanceCount, MeshPassScene *pOutScene);
+// Does the same for all meshes of a .pak, and loads its materials and textures. Without the texture pak, the materials
+// only have their factors. Writes the instances to pOutInstances, which must hold MeshPassMaxInstances. Call at most
+// once.
+[[nodiscard]] bool meshPassAddScene(MeshPass *pPass, Arena *pArena, const char *pPakPath, const char *pTexturePakPath,
+                                    MeshPassInstance *pOutInstances, u32 *pOutInstanceCount,
+                                    MeshPassScene *pOutScene);
 // Prepares culling for a set of instances. Their transforms may change every frame, but nothing else. The GPU must have
 // finished all frames that used the pass.
 [[nodiscard]] bool meshPassSetInstances(MeshPass *pPass, const MeshPassInstance *pInstances, u32 instanceCount);

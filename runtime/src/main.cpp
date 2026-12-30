@@ -77,16 +77,16 @@ enum class FrameTimestamp : u32
 {
     Begin = 0u,
     FirstMeshPass = 1u, // MeshPassTimestampCount in total.
-    Blit = 7u,
-    DebugUi = 8u,
-    Count = 9u
+    Blit = 8u,
+    DebugUi = 9u,
+    Count = 10u
 };
 
 static constexpr u32 FrameTimestampCount = static_cast<u32>(FrameTimestamp::Count);
 static constexpr u32 FramePassCount = FrameTimestampCount - 1u;
 static constexpr const char *FramePassNames[FramePassCount] =
 {
-    "Cull 1", "Draw 1", "Pyramid", "Cull 2", "Draw 2", "Shading", "Blit", "Debug UI"
+    "Cull 1", "Draw 1", "Pyramid", "Cull 2", "Draw 2", "Shading", "Transparent", "Blit", "Debug UI"
 };
 
 static_assert(FrameTimestampCount <= GfxTimestampsPerSlot, "Too many timestamps per frame.");
@@ -101,7 +101,7 @@ static constexpr const char *ShaderDirs[] =
 #endif
 };
 
-static constexpr u32 MaxShadersPerSet = 6u;
+static constexpr u32 MaxShadersPerSet = 9u;
 
 enum class ShaderSet : u32
 {
@@ -124,7 +124,8 @@ static constexpr ShaderSetInfo ShaderSetLut[static_cast<u32>(ShaderSet::Count)] 
 {
     { "triangle", { "triangle.vert.shdr", "triangle.frag.shdr" }, 2u },
     { "meshPass", { "clusterCull.comp.shdr", "clusterRetest.comp.shdr", "depthPyramid.comp.shdr",
-                    "visibility.mesh.shdr", "visibility.frag.shdr", "visibilityShade.comp.shdr" }, 6u },
+                    "visibility.mesh.shdr", "visibility.frag.shdr", "visibilityMasked.mesh.shdr",
+                    "visibilityMasked.frag.shdr", "visibilityShade.comp.shdr", "transparent.frag.shdr" }, 9u },
     { "debugText", { "debugText.vert.shdr", "debugText.frag.shdr" }, 2u },
     { "debugUi", { "debugUi.vert.shdr", "debugUi.frag.shdr" }, 2u }
 };
@@ -409,8 +410,10 @@ static bool loadMeshes(App *pApp, const MeshList &meshList)
         {
             if (meshList.count == 1u)
             {
-                isLoaded = meshPassAddScene(&pApp->meshPass, pPath, pApp->pMeshInstances, &instanceCount,
-                                            &pApp->scene);
+                char texturePath[MaxPathBytes];
+                isLoaded = stringReplaceEnding(texturePath, sizeof(texturePath), pPath, ".pak", ".texpak") &&
+                           meshPassAddScene(&pApp->meshPass, &pApp->arena, pPath, texturePath,
+                                            pApp->pMeshInstances, &instanceCount, &pApp->scene);
             }
             else
             {
@@ -491,7 +494,10 @@ static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders)
     result.depthPyramid = shaders.stages[2];
     result.visibilityMesh = shaders.stages[3];
     result.visibilityFragment = shaders.stages[4];
-    result.visibilityShade = shaders.stages[5];
+    result.maskedMesh = shaders.stages[5];
+    result.maskedFragment = shaders.stages[6];
+    result.visibilityShade = shaders.stages[7];
+    result.transparentFragment = shaders.stages[8];
     return result;
 }
 
@@ -642,6 +648,8 @@ static DebugUiStats buildDebugUiStats(const App &app, DebugUiPassTime *pPassTime
     stats.totalClusterCount = app.meshPass.totals.clusterCount;
     stats.sourceTriangleCount = app.meshPass.totals.sourceTriangleCount;
     stats.lodLevelCount = app.meshPass.totals.lodLevelCount;
+    stats.textureCount = app.meshPass.textures.textureCount;
+    stats.textureSizeBytes = app.meshPass.textures.sizeBytes;
     stats.ppPresentModeNames = PresentModeNames;
     stats.presentModeCount = ARRAY_COUNT(PresentModeNames);
     return stats;

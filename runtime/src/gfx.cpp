@@ -14,9 +14,11 @@ static constexpr u32 MaxGpuHeaps = 64u;
 static constexpr u32 MaxTimelineSemaphores = 16u;
 static constexpr u32 MaxCommandPools = 16u;
 static constexpr u32 MaxPsos = 64u;
-static constexpr u32 MaxTextures = 64u;
+static constexpr u32 MaxTextures = 2048u;
 static constexpr u32 DescriptorsPerTexture = 1u + GfxMaxTextureMips; // Sampled, then storage for every mip.
 static constexpr u32 MaxDescriptors = MaxTextures * DescriptorsPerTexture;
+static constexpr u32 SamplerCount = static_cast<u32>(GfxSampler::Count);
+static constexpr f32 MaxAnisotropy = 8.0f;
 static constexpr u32 MaxDeviceExtensions = 512u;
 static constexpr u32 MaxInstanceExtensions = 128u;
 static constexpr u32 MaxInstanceLayers = 64u;
@@ -47,6 +49,8 @@ static constexpr VkFormat FormatLut[static_cast<u32>(GfxFormat::Count)] =
     VK_FORMAT_R32G32_UINT,
     VK_FORMAT_R16G16B16A16_SFLOAT,
     VK_FORMAT_R32_SFLOAT,
+    VK_FORMAT_BC7_UNORM_BLOCK,
+    VK_FORMAT_BC7_SRGB_BLOCK,
     VK_FORMAT_UNDEFINED
 };
 
@@ -87,7 +91,8 @@ static constexpr VkImageUsageFlags TextureUsageLut[] =
     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_SAMPLED_BIT,
     VK_IMAGE_USAGE_STORAGE_BIT,
-    VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_IMAGE_USAGE_TRANSFER_DST_BIT
 };
 
 struct GfxStageInfo
@@ -112,7 +117,9 @@ static constexpr GfxStageInfo StageInfoLut[] =
     { VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT },
     { VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT, VK_ACCESS_2_HOST_WRITE_BIT },
     { VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT },
-    { VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT }
+    { VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT },
+    { VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+      VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 0u }
 };
 
 struct GfxRenderView
@@ -257,6 +264,9 @@ struct GfxDevice
     GfxGpuHeap descriptorHeap;
     u64 descriptorStrideBytes;
     u64 descriptorHeapReservedBytes;
+    GfxGpuHeap samplerHeap;
+    u64 samplerStrideBytes;
+    u64 samplerHeapReservedBytes;
 };
 
 static void zeroBytes(void *pDst, usize byteCount)
@@ -948,6 +958,8 @@ static GfxGpuHeap createGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType
 
 // One fixed-stride slot per descriptor. The stride must match OpConstantSizeOfEXT of an image, which
 // ResourceDescriptorHeap is indexed with: imageDescriptorSize aligned to imageDescriptorAlignment.
+static bool createSamplerHeap(GfxDevice *pDevice, const VkPhysicalDeviceDescriptorHeapPropertiesEXT &heapProps);
+
 static bool createDescriptorHeap(GfxDevice *pDevice)
 {
     VkPhysicalDeviceDescriptorHeapPropertiesEXT heapProps{};
@@ -965,8 +977,45 @@ static bool createDescriptorHeap(GfxDevice *pDevice)
     pDevice->descriptorHeap = createGpuHeap(pDevice, sizeBytes, GfxMemoryType::CpuVisible,
                                             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                                             VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT);
-    return (pDevice->descriptorHeap.pCpu != nullptr) &&
-           ((pDevice->descriptorHeap.gpuAddress % heapProps.resourceHeapAlignment) == 0u);
+    if ((pDevice->descriptorHeap.pCpu == nullptr) ||
+        ((pDevice->descriptorHeap.gpuAddress % heapProps.resourceHeapAlignment) != 0u))
+    {
+        return false;
+    }
+    return createSamplerHeap(pDevice, heapProps);
+}
+
+static bool createSamplerHeap(GfxDevice *pDevice, const VkPhysicalDeviceDescriptorHeapPropertiesEXT &heapProps)
+{
+    pDevice->samplerStrideBytes = alignUp64(heapProps.samplerDescriptorSize, heapProps.samplerDescriptorAlignment);
+    pDevice->samplerHeapReservedBytes = heapProps.minSamplerHeapReservedRange;
+    const u64 sizeBytes = (pDevice->samplerStrideBytes * SamplerCount) + pDevice->samplerHeapReservedBytes;
+    pDevice->samplerHeap = createGpuHeap(pDevice, sizeBytes, GfxMemoryType::CpuVisible,
+                                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                         VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT);
+    if ((pDevice->samplerHeap.pCpu == nullptr) ||
+        ((pDevice->samplerHeap.gpuAddress % heapProps.samplerHeapAlignment) != 0u))
+    {
+        return false;
+    }
+
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter = VK_FILTER_LINEAR;
+    samplerInfo.minFilter = VK_FILTER_LINEAR;
+    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.anisotropyEnable = VK_TRUE;
+    samplerInfo.maxAnisotropy = MaxAnisotropy;
+    samplerInfo.maxLod = VK_LOD_CLAMP_NONE;
+
+    VkHostAddressRangeEXT range{};
+    range.address = pDevice->samplerHeap.pCpu +
+                    (static_cast<u32>(GfxSampler::AnisotropicRepeat) * pDevice->samplerStrideBytes);
+    range.size = static_cast<usize>(pDevice->samplerStrideBytes);
+    return vkWriteSamplerDescriptorsEXT(pDevice->hDevice, 1u, &samplerInfo, &range) == VK_SUCCESS;
 }
 
 GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
@@ -1308,11 +1357,14 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     features12.bufferDeviceAddress = VK_TRUE;
     features12.scalarBlockLayout = VK_TRUE;
     features12.hostQueryReset = VK_TRUE;
+    features12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE; // Materials differ from pixel to pixel.
 
     VkPhysicalDeviceFeatures2 features2{};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     features2.pNext = &features12;
     features2.features.shaderInt64 = VK_TRUE;
+    features2.features.samplerAnisotropy = VK_TRUE;
+    features2.features.textureCompressionBC = VK_TRUE;
     features2.features.geometryShader = VK_TRUE; // Required to read SV_PrimitiveID in fragment shaders.
     features2.features.shaderStorageImageExtendedFormats = VK_TRUE;
     features2.features.shaderStorageImageReadWithoutFormat = VK_TRUE;
@@ -1440,6 +1492,7 @@ void gfxDestroyDevice(GfxDevice *pDevice)
     {
         vkDeviceWaitIdle(pDevice->hDevice);
         destroySwapchainObjects(pDevice);
+        gfxDestroyGpuHeap(&pDevice->samplerHeap);
         gfxDestroyGpuHeap(&pDevice->descriptorHeap);
 
         for (u32 i = 0u; i < MaxPresentContexts; i += 1u)
@@ -1900,6 +1953,26 @@ void gfxDestroyTexture(GfxRenderView *pTexture)
     zeroBytes(pTexture, sizeof(GfxRenderView));
 }
 
+void gfxCopyHeapToTexture(GfxCommandBuffer *pCommands, const GfxRenderView *pDst, u32 mip, const GfxGpuHeap *pSrc,
+                          u64 srcOffsetBytes)
+{
+    if ((pCommands == nullptr) || (pDst == nullptr) || (pSrc == nullptr) || (pSrc->pOwner == nullptr))
+    {
+        return;
+    }
+
+    VkBufferImageCopy region{};
+    region.bufferOffset = srcOffsetBytes;
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.mipLevel = mip;
+    region.imageSubresource.layerCount = 1u;
+    region.imageExtent.width = glm::max(pDst->extent.x >> mip, 1u);
+    region.imageExtent.height = glm::max(pDst->extent.y >> mip, 1u);
+    region.imageExtent.depth = 1u;
+    vkCmdCopyBufferToImage(pCommands->hCommandBuffer, pSrc->pOwner->hBuffer, pDst->hImage, VK_IMAGE_LAYOUT_GENERAL,
+                           1u, &region);
+}
+
 u32 gfxGetSampledIndex(const GfxRenderView *pTexture)
 {
     const isize poolIndex = pTexture - pTexture->pDevice->texturePool;
@@ -2254,6 +2327,14 @@ GfxCommandBuffer *gfxBeginCommands(GfxCommandPool *pPool)
     heapInfo.reservedRangeOffset = pDevice->descriptorStrideBytes * MaxDescriptors;
     heapInfo.reservedRangeSize = pDevice->descriptorHeapReservedBytes;
     vkCmdBindResourceHeapEXT(pCmd->hCommandBuffer, &heapInfo);
+
+    VkBindHeapInfoEXT samplerHeapInfo{};
+    samplerHeapInfo.sType = VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT;
+    samplerHeapInfo.heapRange.address = pDevice->samplerHeap.gpuAddress;
+    samplerHeapInfo.heapRange.size = (pDevice->samplerStrideBytes * SamplerCount) + pDevice->samplerHeapReservedBytes;
+    samplerHeapInfo.reservedRangeOffset = pDevice->samplerStrideBytes * SamplerCount;
+    samplerHeapInfo.reservedRangeSize = pDevice->samplerHeapReservedBytes;
+    vkCmdBindSamplerHeapEXT(pCmd->hCommandBuffer, &samplerHeapInfo);
 
     pCmd->swapchainImageIndex = MaxSwapchainImages;
     pCmd->hasAcquiredSwapchain = false;

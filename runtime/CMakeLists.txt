@@ -106,6 +106,7 @@ add_executable(lucid_runtime
     src/meshPass.cpp
     src/orbitCamera.cpp
     src/stringUtil.cpp
+    src/texturePak.cpp
     "${INTER_HEADER}"
 )
 target_include_directories(lucid_runtime SYSTEM PRIVATE "${INTER_HEADER_DIR}")

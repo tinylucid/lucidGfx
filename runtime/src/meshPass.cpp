@@ -13,12 +13,13 @@ static constexpr GfxFormat ColorFormat = GfxFormat::Rgba16Float;
 static constexpr GfxFormat PyramidFormat = GfxFormat::R32Float;
 static constexpr u32 MaxPyramidViewSize = GpuPyramidTileSize * GpuPyramidMaxTilesPerAxis;
 
+static_assert(GpuSamplerMaterial == static_cast<u32>(GfxSampler::AnisotropicRepeat), "Sampler index mismatch.");
 static_assert(GpuPyramidMaxMips <= GfxMaxTextureMips, "The depth pyramid needs more mips than textures can have.");
 
 // Written by the host once per frame. cullingState is the initial state, which the final one replaces for readback.
 struct FrameConstants
 {
-    GpuMeshPassParams params[GpuCullPhaseCount];
+    GpuMeshPassParams params[GpuCullDrawCount];
     GpuDepthPyramidParams pyramidParams;
     GpuCullingState cullingState;
     GpuInstanceData instances[MeshPassMaxInstances];
@@ -31,6 +32,10 @@ static bool validatePakHeader(const AssetPakHeader &header, u64 fileSizeBytes);
 static bool addPakMeshes(MeshPass *pPass, const u8 *pFileBytes, const AssetPakHeader &header);
 static bool readPakInstances(const MeshPass &pass, const u8 *pFileBytes, const AssetPakHeader &header,
                              u32 firstMesh, MeshPassInstance *pOutInstances);
+static void writePakMaterials(MeshPass *pPass, const AssetPakMaterial *pMaterials, u32 materialCount);
+static GpuMaterial makeDefaultMaterial();
+static u32 getTextureIndex(const TexturePak &textures, u32 texture);
+static u32 chooseCullBin(const TexturePak &textures, const AssetPakMaterial &material);
 static void addMesh(MeshPass *pPass, const AssetMeshHeader &header, u64 blobAddress);
 static bool validateMeshHeader(const AssetMeshHeader &header, u64 fileSizeBytes);
 static bool isSectionValid(const AssetBlobHeader &blob, u64 offsetBytes, u64 count, u64 strideBytes);
@@ -39,7 +44,7 @@ static void destroyTargets(MeshPass *pPass);
 static bool createDepthPyramid(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent);
 static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, bool usesPyramid);
 static void writePyramidParams(const MeshPass &pass, const GfxGpuHeap &frameHeap, FrameConstants *pConstants);
-static GpuCullingState makeInitialCullingState();
+static GpuCullingState makeInitialCullingState(const MeshPass &pass);
 static GpuOcclusionView makeOcclusionView(const glm::mat4 &relativeToClip);
 static void writeViewParams(const MeshPass &pass, const MeshPassDrawDesc &desc, GpuMeshPassParams *pOutParams);
 static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassInstance &instance,
@@ -48,7 +53,9 @@ static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 
 static void retestClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
 static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, u32 phase);
 static void buildDepthPyramid(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
-static u64 getParamsAddress(const MeshPass &pass, u32 frameSlot, u32 phase);
+static void drawTransparent(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
+static void drawBin(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, u32 phase, u32 bin);
+static u64 getParamsAddress(const MeshPass &pass, u32 frameSlot, u32 drawIndex);
 static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
 static const AssetMeshHeader *asMeshHeader(const u8 *pBytes);
 static FrameConstants *asFrameConstants(u8 *pBytes);
@@ -58,6 +65,7 @@ static const AssetPakMaterial *asPakMaterials(const u8 *pBytes);
 static const AssetPakInstance *asPakInstances(const u8 *pBytes);
 static GpuMeshData *asMeshData(u8 *pBytes);
 static GpuCullTask *asCullTasks(u8 *pBytes);
+static GpuMaterial *asMaterials(u8 *pBytes);
 static GpuFloat4 toGpuFloat4(const glm::vec4 &value);
 
 bool meshPassCreate(GfxDevice *pDevice, Arena *pArena, const MeshPassShaders *pShaders, MeshPass *pOutPass)
@@ -80,12 +88,15 @@ bool meshPassCreate(GfxDevice *pDevice, Arena *pArena, const MeshPassShaders *pS
                                                     GfxMemoryType::GpuOnly);
     pOutPass->cullTaskHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuCullTask) * MeshPassMaxCullTasks,
                                               GfxMemoryType::CpuVisible);
+    pOutPass->materialHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuMaterial) * MeshPassMaxMaterials,
+                                              GfxMemoryType::CpuVisible);
     pOutPass->retestClusterHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuRetestCluster) * MeshPassMaxVisibleClusters,
                                                    GfxMemoryType::GpuOnly);
     pOutPass->cullingStateHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuCullingState), GfxMemoryType::GpuOnly);
     pOutPass->pyramidTileHeap = gfxCreateGpuHeap(
         pDevice, sizeof(u32) * GpuPyramidMaxTilesPerAxis * GpuPyramidMaxTilesPerAxis, GfxMemoryType::GpuOnly);
-    ok = ok && (pOutPass->meshDataHeap.pCpu != nullptr) && (pOutPass->visibleClusterHeap.gpuAddress != 0u) &&
+    ok = ok && (pOutPass->materialHeap.pCpu != nullptr) && (pOutPass->meshDataHeap.pCpu != nullptr) &&
+         (pOutPass->visibleClusterHeap.gpuAddress != 0u) &&
          (pOutPass->cullTaskHeap.pCpu != nullptr) && (pOutPass->retestClusterHeap.gpuAddress != 0u) &&
          (pOutPass->cullingStateHeap.gpuAddress != 0u) && (pOutPass->pyramidTileHeap.gpuAddress != 0u);
     for (u32 i = 0u; i < MeshPassFrameSlots; i += 1u)
@@ -97,8 +108,10 @@ bool meshPassCreate(GfxDevice *pDevice, Arena *pArena, const MeshPassShaders *pS
     if (!ok)
     {
         meshPassDestroy(pOutPass);
+        return false;
     }
-    return ok;
+    asMaterials(pOutPass->materialHeap.pCpu)[0] = makeDefaultMaterial();
+    return true;
 }
 
 static bool createPsos(GfxDevice *pDevice, const MeshPassShaders &shaders, MeshPassPsos *pOutPsos)
@@ -121,8 +134,24 @@ static bool createPsos(GfxDevice *pDevice, const MeshPassShaders &shaders, MeshP
     psos.pDepthPyramid = gfxCreateComputePso(pDevice, &shaders.depthPyramid);
     psos.pVisibility = gfxCreateGraphicsPso(pDevice, &visibilityDesc);
     psos.pShade = gfxCreateComputePso(pDevice, &shaders.visibilityShade);
+
+    GfxGraphicsPsoDesc maskedDesc = visibilityDesc;
+    maskedDesc.mesh = shaders.maskedMesh;
+    maskedDesc.fragment = shaders.maskedFragment;
+    psos.pMasked = gfxCreateGraphicsPso(pDevice, &maskedDesc);
+
+    GfxColorTargetDesc blendedTarget{};
+    blendedTarget.format = ColorFormat;
+    blendedTarget.writeMask = 0x0Fu;
+    blendedTarget.alphaBlend = true;
+    GfxGraphicsPsoDesc transparentDesc = visibilityDesc;
+    transparentDesc.fragment = shaders.transparentFragment;
+    transparentDesc.pColorTargets = &blendedTarget;
+    transparentDesc.depthMode = GfxDepthMode::ReadOnly;
+    psos.pTransparent = gfxCreateGraphicsPso(pDevice, &transparentDesc);
     if ((psos.pClusterCull == nullptr) || (psos.pClusterRetest == nullptr) || (psos.pDepthPyramid == nullptr) ||
-        (psos.pVisibility == nullptr) || (psos.pShade == nullptr))
+        (psos.pVisibility == nullptr) || (psos.pMasked == nullptr) || (psos.pShade == nullptr) ||
+        (psos.pTransparent == nullptr))
     {
         destroyPsos(&psos);
         return false;
@@ -138,7 +167,9 @@ static void destroyPsos(MeshPassPsos *pPsos)
     gfxDestroyPso(pPsos->pClusterRetest);
     gfxDestroyPso(pPsos->pDepthPyramid);
     gfxDestroyPso(pPsos->pVisibility);
+    gfxDestroyPso(pPsos->pMasked);
     gfxDestroyPso(pPsos->pShade);
+    gfxDestroyPso(pPsos->pTransparent);
     *pPsos = MeshPassPsos{};
 }
 
@@ -167,6 +198,8 @@ void meshPassDestroy(MeshPass *pPass)
     gfxDestroyGpuHeap(&pPass->cullingStateHeap);
     gfxDestroyGpuHeap(&pPass->retestClusterHeap);
     gfxDestroyGpuHeap(&pPass->visibleClusterHeap);
+    texturePakDestroy(&pPass->textures);
+    gfxDestroyGpuHeap(&pPass->materialHeap);
     gfxDestroyGpuHeap(&pPass->cullTaskHeap);
     gfxDestroyGpuHeap(&pPass->meshDataHeap);
     destroyPsos(&pPass->psos);
@@ -207,8 +240,8 @@ bool meshPassAddMesh(MeshPass *pPass, const char *pMeshPath)
     return ok;
 }
 
-bool meshPassAddScene(MeshPass *pPass, const char *pPakPath, MeshPassInstance *pOutInstances, u32 *pOutInstanceCount,
-                      MeshPassScene *pOutScene)
+bool meshPassAddScene(MeshPass *pPass, Arena *pArena, const char *pPakPath, const char *pTexturePakPath,
+                      MeshPassInstance *pOutInstances, u32 *pOutInstanceCount, MeshPassScene *pOutScene)
 {
     if ((pPass == nullptr) || (pPass->pDevice == nullptr) || (pPakPath == nullptr) || (pOutInstances == nullptr) ||
         (pOutInstanceCount == nullptr) || (pOutScene == nullptr) || (pPass->fileCount >= MeshPassMaxFiles))
@@ -235,8 +268,18 @@ bool meshPassAddScene(MeshPass *pPass, const char *pPakPath, MeshPassInstance *p
     }
     ok = ok && uploadGeometry(pPass, &stagingHeap, header.meshBlobsOffsetBytes,
                               fileSizeBytes - header.meshBlobsOffsetBytes) &&
-         addPakMeshes(pPass, pFileBytes, header) &&
-         readPakInstances(*pPass, pFileBytes, header, firstMesh, pOutInstances);
+         addPakMeshes(pPass, pFileBytes, header);
+    if (ok)
+    {
+        // The scene is still usable without textures.
+        if ((header.textureCount > 0u) &&
+            !texturePakLoad(pPass->pDevice, pArena, pTexturePakPath, header.textureCount, &pPass->textures))
+        {
+            platformLogError("Drawing the scene without textures.");
+        }
+        writePakMaterials(pPass, asPakMaterials(pFileBytes + header.materialsOffsetBytes), header.materialCount);
+        ok = readPakInstances(*pPass, pFileBytes, header, firstMesh, pOutInstances);
+    }
     gfxDestroyGpuHeap(&stagingHeap);
     if (!ok)
     {
@@ -292,7 +335,7 @@ static bool validatePakHeader(const AssetPakHeader &header, u64 fileSizeBytes)
                                    static_cast<u32>(sizeof(AssetPakHeader)), fileSizeBytes) &&
            (header.meshCount > 0u) && (header.meshCount <= MeshPassMaxMeshes) &&
            (header.instanceCount > 0u) && (header.instanceCount <= MeshPassMaxInstances) &&
-           (header.materialCount > 0u) &&
+           (header.materialCount > 0u) && (header.materialCount <= MeshPassMaxMaterials) &&
            isSectionValid(header.blob, header.meshesOffsetBytes, header.meshCount, sizeof(AssetPakMesh)) &&
            isSectionValid(header.blob, header.materialsOffsetBytes, header.materialCount,
                           sizeof(AssetPakMaterial)) &&
@@ -345,7 +388,8 @@ static bool readPakInstances(const MeshPass &pass, const u8 *pFileBytes, const A
             return false;
         }
 
-        const bool isDoubleSided = (pMaterials[source.materialIndex].flags & AssetMaterialFlagDoubleSided) != 0u;
+        const AssetPakMaterial material = pMaterials[source.materialIndex];
+        const bool isDoubleSided = (material.flags & AssetMaterialFlagDoubleSided) != 0u;
         MeshPassInstance instance{};
         instance.position = glm::dvec3(source.position[0], source.position[1], source.position[2]);
         instance.rotation = glm::mat3_cast(glm::quat(source.rotation[3], source.rotation[0], source.rotation[1],
@@ -354,9 +398,64 @@ static bool readPakInstances(const MeshPass &pass, const u8 *pFileBytes, const A
         instance.meshIndex = firstMesh + source.meshIndex;
         instance.materialIndex = source.materialIndex;
         instance.flags = isDoubleSided ? GpuInstanceFlagDoubleSided : 0u;
+        instance.cullBin = chooseCullBin(pass.textures, material);
         pOutInstances[i] = instance;
     }
     return true;
+}
+
+static void writePakMaterials(MeshPass *pPass, const AssetPakMaterial *pMaterials, u32 materialCount)
+{
+    GpuMaterial *pOutMaterials = asMaterials(pPass->materialHeap.pCpu);
+    for (u32 i = 0u; i < materialCount; i += 1u)
+    {
+        const AssetPakMaterial source = pMaterials[i];
+        GpuMaterial material{};
+        material.diffuseAndAlpha = GpuFloat4{ source.diffuse[0], source.diffuse[1], source.diffuse[2], source.alpha };
+        material.specularAndGlossiness = GpuFloat4{ source.specular[0], source.specular[1], source.specular[2],
+                                                    source.glossiness };
+        material.emissiveR = source.emissive[0];
+        material.emissiveG = source.emissive[1];
+        material.emissiveB = source.emissive[2];
+        material.alphaCutoff = source.alphaCutoff;
+        material.transmission = source.transmission;
+        material.diffuseTextureIndex = getTextureIndex(pPass->textures, source.diffuseTexture);
+        material.specularTextureIndex = getTextureIndex(pPass->textures, source.specularTexture);
+        material.normalTextureIndex = getTextureIndex(pPass->textures, source.normalTexture);
+        material.emissiveTextureIndex = getTextureIndex(pPass->textures, source.emissiveTexture);
+        pOutMaterials[i] = material;
+    }
+}
+
+// Neutral grey for single meshes, which have no materials.
+static GpuMaterial makeDefaultMaterial()
+{
+    GpuMaterial material{};
+    material.diffuseAndAlpha = GpuFloat4{ 0.5f, 0.5f, 0.5f, 1.0f };
+    material.specularAndGlossiness = GpuFloat4{ 0.04f, 0.04f, 0.04f, 0.4f };
+    material.diffuseTextureIndex = GpuInvalidTexture;
+    material.specularTextureIndex = GpuInvalidTexture;
+    material.normalTextureIndex = GpuInvalidTexture;
+    material.emissiveTextureIndex = GpuInvalidTexture;
+    return material;
+}
+
+// Also invalid if the textures have not been loaded.
+static u32 getTextureIndex(const TexturePak &textures, u32 texture)
+{
+    return (texture < textures.textureCount) ? gfxGetSampledIndex(textures.ppTextures[texture]) : GpuInvalidTexture;
+}
+
+static u32 chooseCullBin(const TexturePak &textures, const AssetPakMaterial &material)
+{
+    if (((material.flags & AssetMaterialFlagAlphaBlend) != 0u) || (material.transmission > 0.0f))
+    {
+        return GpuCullBinTransparent;
+    }
+
+    const bool isMasked = ((material.flags & AssetMaterialFlagAlphaMask) != 0u) &&
+                          (material.diffuseTexture < textures.textureCount);
+    return isMasked ? GpuCullBinMasked : GpuCullBinOpaque;
 }
 
 // blobAddress is where the start of the .meshbin blob is, or would be, in VRAM.
@@ -460,10 +559,11 @@ bool meshPassSetInstances(MeshPass *pPass, const MeshPassInstance *pInstances, u
 
     GpuCullTask *pTasks = asCullTasks(pPass->cullTaskHeap.pCpu);
     MeshPassTotals totals{};
+    u32 binClusterCounts[GpuCullBinCount]{};
     u32 taskCount = 0u;
     for (u32 i = 0u; i < instanceCount; i += 1u)
     {
-        if (pInstances[i].meshIndex >= pPass->meshCount)
+        if ((pInstances[i].meshIndex >= pPass->meshCount) || (pInstances[i].cullBin >= GpuCullBinCount))
         {
             return false;
         }
@@ -488,8 +588,17 @@ bool meshPassSetInstances(MeshPass *pPass, const MeshPassInstance *pInstances, u
         }
         taskCount += instanceTaskCount;
         totals.clusterCount += mesh.meshletCount;
+        binClusterCounts[pInstances[i].cullBin] += mesh.meshletCount;
         totals.sourceTriangleCount += mesh.sourceTriangleCount;
         totals.lodLevelCount = glm::max(totals.lodLevelCount, mesh.lodLevelCount);
+    }
+
+    u32 firstCluster = 0u;
+    for (u32 i = 0u; i < GpuCullBinCount; i += 1u)
+    {
+        pPass->firstClusters[i] = firstCluster;
+        pPass->hasClusters[i] = binClusterCounts[i] > 0u;
+        firstCluster += binClusterCounts[i];
     }
 
     pPass->pyramidView.isValid = false;
@@ -542,7 +651,7 @@ bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 ext
     GfxTextureDesc colorDesc{};
     colorDesc.format = ColorFormat;
     colorDesc.extent = extent;
-    colorDesc.usage = GfxTextureUsageStorage | GfxTextureUsageBlitSource;
+    colorDesc.usage = GfxTextureUsageColorTarget | GfxTextureUsageStorage | GfxTextureUsageBlitSource;
     pPass->pColorTarget = gfxCreateTexture(pPass->pDevice, pCommands, &colorDesc);
 
     if ((pPass->pVisibilityTarget == nullptr) || (pPass->pDepthTarget == nullptr) ||
@@ -620,7 +729,8 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands
     }
     gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp);
 
-    gfxBarrier(pCommands, GfxStageCompute, GfxStageIndirect | GfxStageGeometry | GfxStageCompute);
+    gfxBarrier(pCommands, GfxStageCompute,
+               GfxStageIndirect | GfxStageGeometry | GfxStageFragment | GfxStageCompute);
     drawVisibility(*pPass, pCommands, slot, 0u);
     gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp + 1u);
 
@@ -640,7 +750,7 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands
     if (usesPyramid || isFrozen)
     {
         gfxBarrier(pCommands, GfxStageCompute,
-                   GfxStageIndirect | GfxStageGeometry | GfxStageRaster | GfxStageCompute);
+                   GfxStageIndirect | GfxStageGeometry | GfxStageFragment | GfxStageRaster | GfxStageCompute);
         drawVisibility(*pPass, pCommands, slot, 1u);
         gfxBarrier(pCommands, GfxStageRaster, GfxStageCompute);
     }
@@ -649,7 +759,14 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands
     shadeVisibility(*pPass, pCommands, slot);
     gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp + 5u);
 
-    gfxBarrier(pCommands, GfxStageCompute, GfxStageBlit | GfxStageCopy);
+    if (pPass->hasClusters[GpuCullBinTransparent])
+    {
+        gfxBarrier(pCommands, GfxStageCompute, GfxStageRaster);
+        drawTransparent(*pPass, pCommands, slot);
+    }
+    gfxWriteTimestamp(pCommands, slot, pDesc->firstTimestamp + 6u);
+
+    gfxBarrier(pCommands, GfxStageCompute | GfxStageRaster, GfxStageBlit | GfxStageCopy);
     gfxCopyGpuHeap(pCommands, &pPass->frameHeaps[slot], stateOffset, &pPass->cullingStateHeap, 0u,
                    sizeof(GpuCullingState));
     gfxBarrier(pCommands, GfxStageCopy, GfxStageHost);
@@ -671,7 +788,7 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, b
         pConstants->instances[i] = buildInstance(pPass->pMeshes[instance.meshIndex], instance, desc.cameraPosition);
     }
 
-    pConstants->cullingState = makeInitialCullingState();
+    pConstants->cullingState = makeInitialCullingState(*pPass);
 
     GpuMeshPassParams params{};
     params.instancesBda = frameHeap.gpuAddress + offsetof(FrameConstants, instances);
@@ -682,6 +799,7 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, b
     params.cullTasksBda = pPass->cullTaskHeap.gpuAddress;
     params.cullingStateBda = pPass->cullingStateHeap.gpuAddress;
     params.retestClustersBda = pPass->retestClusterHeap.gpuAddress;
+    params.materialsBda = pPass->materialHeap.gpuAddress;
     writeViewParams(*pPass, desc, &params);
 
     if (usesPyramid)
@@ -697,7 +815,7 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, b
         writePyramidParams(*pPass, frameHeap, pConstants);
     }
 
-    for (u32 i = 0u; i < GpuCullPhaseCount; i += 1u)
+    for (u32 i = 0u; i < GpuCullDrawCount; i += 1u)
     {
         params.drawArgsBda = pPass->cullingStateHeap.gpuAddress + offsetof(GpuCullingState, drawArgs) +
                              (i * sizeof(GpuClusterDrawArgs));
@@ -721,13 +839,14 @@ static void writePyramidParams(const MeshPass &pass, const GfxGpuHeap &frameHeap
     pConstants->pyramidParams = params;
 }
 
-static GpuCullingState makeInitialCullingState()
+static GpuCullingState makeInitialCullingState(const MeshPass &pass)
 {
     GpuCullingState state{};
-    for (u32 i = 0u; i < GpuCullPhaseCount; i += 1u)
+    for (u32 i = 0u; i < GpuCullDrawCount; i += 1u)
     {
         state.drawArgs[i].groupCountX = GpuClusterGridWidth;
         state.drawArgs[i].groupCountZ = 1u;
+        state.drawArgs[i].firstCluster = pass.firstClusters[i % GpuCullBinCount];
     }
     state.retestGroupCountY = 1u;
     state.retestGroupCountZ = 1u;
@@ -803,6 +922,7 @@ static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassIns
     data.scale = instance.scale;
     data.materialId = instance.materialIndex;
     data.flags = instance.flags;
+    data.cullBin = instance.cullBin;
     return data;
 }
 
@@ -819,7 +939,7 @@ static void retestClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u3
     gfxBeginLabel(pCommands, "clusterRetest");
     gfxBindPso(pCommands, pass.psos.pClusterRetest);
     gfxBarrier(pCommands, GfxStageCompute, GfxStageIndirect);
-    gfxDispatchIndirect(pCommands, getParamsAddress(pass, frameSlot, 1u), &pass.cullingStateHeap,
+    gfxDispatchIndirect(pCommands, getParamsAddress(pass, frameSlot, 0u), &pass.cullingStateHeap,
                         offsetof(GpuCullingState, retestGroupCountX));
     gfxEndLabel(pCommands);
 }
@@ -834,10 +954,11 @@ static void buildDepthPyramid(const MeshPass &pass, GfxCommandBuffer *pCommands,
     gfxEndLabel(pCommands);
 }
 
-static u64 getParamsAddress(const MeshPass &pass, u32 frameSlot, u32 phase)
+// The parameters of all draws only differ in drawArgsBda, which other passes ignore.
+static u64 getParamsAddress(const MeshPass &pass, u32 frameSlot, u32 drawIndex)
 {
     return pass.frameHeaps[frameSlot].gpuAddress + offsetof(FrameConstants, params) +
-           (phase * sizeof(GpuMeshPassParams));
+           (drawIndex * sizeof(GpuMeshPassParams));
 }
 
 // The first culling phase of a frame clears the targets; later phases load them and add to the same image.
@@ -864,10 +985,49 @@ static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u3
     gfxBeginLabel(pCommands, "visibility");
     gfxBeginRendering(pCommands, &renderingDesc);
     gfxBindPso(pCommands, pass.psos.pVisibility);
-    gfxDrawMeshTasksIndirect(pCommands, getParamsAddress(pass, frameSlot, phase), &pass.cullingStateHeap,
-                             offsetof(GpuCullingState, drawArgs) + (phase * sizeof(GpuClusterDrawArgs)));
+    drawBin(pass, pCommands, frameSlot, phase, GpuCullBinOpaque);
+    if (pass.hasClusters[GpuCullBinMasked])
+    {
+        gfxBindPso(pCommands, pass.psos.pMasked);
+        drawBin(pass, pCommands, frameSlot, phase, GpuCullBinMasked);
+    }
     gfxEndRendering(pCommands);
     gfxEndLabel(pCommands);
+}
+
+static void drawTransparent(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
+{
+    GfxColorAttachment colorAttachment{};
+    colorAttachment.pRenderView = pass.pColorTarget;
+    colorAttachment.load = GfxLoadOp::Load;
+    colorAttachment.store = GfxStoreOp::Store;
+
+    GfxDepthAttachment depthAttachment{};
+    depthAttachment.pRenderView = pass.pDepthTarget;
+    depthAttachment.load = GfxLoadOp::Load;
+    depthAttachment.store = GfxStoreOp::Store;
+
+    GfxRenderingDesc renderingDesc{};
+    renderingDesc.pColors = &colorAttachment;
+    renderingDesc.colorCount = 1u;
+    renderingDesc.pDepth = &depthAttachment;
+
+    gfxBeginLabel(pCommands, "transparent");
+    gfxBeginRendering(pCommands, &renderingDesc);
+    gfxBindPso(pCommands, pass.psos.pTransparent);
+    for (u32 phase = 0u; phase < GpuCullPhaseCount; phase += 1u)
+    {
+        drawBin(pass, pCommands, frameSlot, phase, GpuCullBinTransparent);
+    }
+    gfxEndRendering(pCommands);
+    gfxEndLabel(pCommands);
+}
+
+static void drawBin(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, u32 phase, u32 bin)
+{
+    const u32 drawIndex = (phase * GpuCullBinCount) + bin;
+    gfxDrawMeshTasksIndirect(pCommands, getParamsAddress(pass, frameSlot, drawIndex), &pass.cullingStateHeap,
+                             offsetof(GpuCullingState, drawArgs) + (drawIndex * sizeof(GpuClusterDrawArgs)));
 }
 
 static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
@@ -888,10 +1048,13 @@ MeshPassCounters meshPassReadCounters(const MeshPass *pPass, u32 frameSlot)
 
     const GpuCullingState state = asFrameConstants(pPass->frameHeaps[frameSlot].pCpu)->cullingState;
     MeshPassCounters counters{};
-    counters.clusterCount = state.drawArgs[0].clusterCount + state.drawArgs[1].clusterCount;
-    counters.triangleCount = state.drawArgs[0].triangleCount + state.drawArgs[1].triangleCount;
-    counters.secondPhaseClusterCount = state.drawArgs[1].clusterCount;
-    counters.occludedClusterCount = state.retestClusterCount - state.drawArgs[1].clusterCount;
+    for (u32 i = 0u; i < GpuCullDrawCount; i += 1u)
+    {
+        counters.clusterCount += state.drawArgs[i].clusterCount;
+        counters.triangleCount += state.drawArgs[i].triangleCount;
+        counters.secondPhaseClusterCount += (i >= GpuCullBinCount) ? state.drawArgs[i].clusterCount : 0u;
+    }
+    counters.occludedClusterCount = state.retestClusterCount - counters.secondPhaseClusterCount;
     return counters;
 }
 
@@ -929,6 +1092,11 @@ static const AssetPakInstance *asPakInstances(const u8 *pBytes)
 static GpuCullTask *asCullTasks(u8 *pBytes)
 {
     return reinterpret_cast<GpuCullTask*>(pBytes);
+}
+
+static GpuMaterial *asMaterials(u8 *pBytes)
+{
+    return reinterpret_cast<GpuMaterial*>(pBytes);
 }
 
 static GpuMeshData *asMeshData(u8 *pBytes)

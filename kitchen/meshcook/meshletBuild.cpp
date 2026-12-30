@@ -65,6 +65,10 @@ static clodConfig makeLodConfig()
 {
     clodConfig config = clodDefaultConfig(GpuMeshletMaxTriangles);
     config.max_vertices = GpuMeshletMaxVertices;
+
+    // The fallback ignores normals and texture coordinates and does not report the damage as an error, so it smears
+    // textured walls. Groups that cannot be simplified otherwise stay as they are.
+    config.simplify_fallback_sloppy = false;
     return config;
 }
 

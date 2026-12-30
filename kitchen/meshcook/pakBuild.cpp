@@ -52,6 +52,7 @@ bool pakBuild(const SourceScene &scene, std::vector<u8> *pOutPak, PakStats *pOut
     header.materialCount = static_cast<u32>(scene.materials.size());
     header.instanceCount = static_cast<u32>(scene.instances.size());
     header.hasCamera = scene.hasCamera ? 1u : 0u;
+    header.textureCount = scene.textureCount;
     memcpy(header.cameraPosition, scene.cameraPosition, sizeof(header.cameraPosition));
     memcpy(header.cameraRotation, scene.cameraRotation, sizeof(header.cameraRotation));
     computeBounds(scene, meshHeaders, &header);
