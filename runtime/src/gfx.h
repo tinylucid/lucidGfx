@@ -261,6 +261,10 @@ void gfxBarrier(GfxCommandBuffer *pCommands, u32 srcStages, u32 dstStages);
 // Copies the whole texture with format conversion. Both must have the same extent.
 void gfxBlit(GfxCommandBuffer *pCommands, const GfxRenderView *pSrc, const GfxRenderView *pDst);
 
+// Names the commands in between for GPU profilers and debuggers (RGP, RenderDoc). Labels can be nested.
+void gfxBeginLabel(GfxCommandBuffer *pCommands, const char *pName);
+void gfxEndLabel(GfxCommandBuffer *pCommands);
+
 void gfxBeginGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
 void gfxEndGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex);
 [[nodiscard]] u64 gfxReadGpuTimeNs(const GfxDevice *pDevice, u32 slotIndex);

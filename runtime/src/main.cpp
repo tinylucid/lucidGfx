@@ -655,7 +655,9 @@ static void renderMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, 
     drawDesc.shadingMode = pApp->shadingMode;
 
     const GfxRenderView *pColor = meshPassRender(&pApp->meshPass, pCommands, &drawDesc);
+    gfxBeginLabel(pCommands, "blitToBackbuffer");
     gfxBlit(pCommands, pColor, pBackbuffer);
+    gfxEndLabel(pCommands);
     gfxBarrier(pCommands, GfxStageBlit, GfxStageRaster);
 }
 
@@ -846,7 +848,9 @@ static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotInd
 
     debugOverlayBeginFrame(&pApp->debugOverlay, slotIndex, extent);
     debugOverlayAddMetrics(&pApp->debugOverlay, &metrics);
+    gfxBeginLabel(pCommands, "debugText");
     debugOverlayDraw(&pApp->debugOverlay, pCommands);
+    gfxEndLabel(pCommands);
 }
 
 static void endFrameStats(FrameStats *pStats, bool wasPresented)

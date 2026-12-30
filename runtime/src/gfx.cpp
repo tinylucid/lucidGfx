@@ -1025,6 +1025,14 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
         enabledExtCount += 1u;
     }
 
+    // Enabled in every build, because release builds are the ones to profile.
+    const bool hasDebugUtils = hasExtension(availableExts, availableExtCount, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    if (hasDebugUtils)
+    {
+        enabledExts[enabledExtCount] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+        enabledExtCount += 1u;
+    }
+
     const char *enabledLayers[2];
     u32 enabledLayerCount = 0u;
     bool useDebugMessenger = false;
@@ -1046,12 +1054,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
             platformLogError("VK_LAYER_KHRONOS_validation not found; continuing without validation.");
         }
 
-        if (hasExtension(availableExts, availableExtCount, VK_EXT_DEBUG_UTILS_EXTENSION_NAME))
-        {
-            enabledExts[enabledExtCount] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
-            enabledExtCount += 1u;
-            useDebugMessenger = true;
-        }
+        useDebugMessenger = hasDebugUtils;
     }
 #endif
 
@@ -1952,6 +1955,29 @@ void gfxBlit(GfxCommandBuffer *pCommands, const GfxRenderView *pSrc, const GfxRe
     blitInfo.pRegions = &region;
     blitInfo.filter = VK_FILTER_NEAREST;
     vkCmdBlitImage2(pCommands->hCommandBuffer, &blitInfo);
+}
+
+void gfxBeginLabel(GfxCommandBuffer *pCommands, const char *pName)
+{
+    if ((pCommands == nullptr) || (pName == nullptr) || (vkCmdBeginDebugUtilsLabelEXT == nullptr))
+    {
+        return;
+    }
+
+    VkDebugUtilsLabelEXT label{};
+    label.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
+    label.pLabelName = pName;
+    vkCmdBeginDebugUtilsLabelEXT(pCommands->hCommandBuffer, &label);
+}
+
+void gfxEndLabel(GfxCommandBuffer *pCommands)
+{
+    if ((pCommands == nullptr) || (vkCmdEndDebugUtilsLabelEXT == nullptr))
+    {
+        return;
+    }
+
+    vkCmdEndDebugUtilsLabelEXT(pCommands->hCommandBuffer);
 }
 
 void gfxBeginGpuTimer(GfxCommandBuffer *pCommands, u32 slotIndex)

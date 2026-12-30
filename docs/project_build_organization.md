@@ -35,6 +35,7 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 │   ├── texcook/                # CLI (Phase 2): images -> BC7/BC5/BC4 mip blobs
 │   ├── pakcook/                # CLI (Phase 2/3): stitches blobs -> 4KB-aligned .pak
 │   └── dashboard/              # GUI + watcher (Phase 2): AssetCooker-style ImGui runner
+├── scripts/                    # Developer scripts (GPU capture)
 ├── third_party/
 │   ├── runtime/                # Submodules: volk, glm
 │   └── kitchen/                # Submodules: slang, meshoptimizer, fast_obj, cgltf, imgui, bc7enc_rdo
@@ -101,6 +102,22 @@ build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...
 Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal.
 
 Debug builds of `lucid_runtime` pick up recooked shaders while running. After changing `shared/gpuAbi.h`, rebuild and restart the runtime as well: its C++ structs would no longer match the reloaded shaders.
+
+### GPU Profiling
+
+Radeon Developer Panel cannot connect to Vulkan applications on RADV; its release notes point to the capture support built into Mesa instead. That writes the same `.rgp` files, so only the panel is replaced and Radeon GPU Profiler works as usual:
+
+```bash
+scripts/capture_rgp.sh [cooked/nymph.meshbin ...]
+```
+
+Press Enter in the terminal to capture a frame. Captures are written to `/tmp`, and the last one opens in RGP once the window is closed. The script runs `runtime-release` and expects the Radeon Developer Tool Suite in `/opt/rdts`; `LUCID_RUNTIME` and `RDTS_DIR` override both. To capture a fixed frame without interaction:
+
+```bash
+MESA_VK_TRACE=rgp MESA_VK_TRACE_FRAME=300 build/runtime-release/bin/lucid_runtime
+```
+
+RADV raises the GPU clocks to their peak while tracing is enabled, so compare captures with each other, not with the frame times of a normal run. Wrap every new pass in `gfxBeginLabel` / `gfxEndLabel`: RGP and RenderDoc group events by these names. Labels are active in all builds.
 
 ## 3. Dependency Management
 

@@ -462,6 +462,7 @@ static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 
 {
     const GfxGpuHeap &frameHeap = pass.frameHeaps[frameSlot];
 
+    gfxBeginLabel(pCommands, "clusterCull");
     gfxBindPso(pCommands, pass.psos.pClusterCull);
     for (u32 i = 0u; i < instanceCount; i += 1u)
     {
@@ -470,6 +471,7 @@ static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 
         const u32 groupCount = (pMeshletCounts[i] + GpuCullGroupSize - 1u) / GpuCullGroupSize;
         gfxDispatch(pCommands, rootAddress, glm::uvec3(groupCount, 1u, 1u));
     }
+    gfxEndLabel(pCommands);
 }
 
 // The first culling phase of a frame clears the targets; later phases load them and add to the same image.
@@ -493,19 +495,23 @@ static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u3
     renderingDesc.pDepth = &depthAttachment;
 
     const GfxGpuHeap &frameHeap = pass.frameHeaps[frameSlot];
+    gfxBeginLabel(pCommands, "visibility");
     gfxBeginRendering(pCommands, &renderingDesc);
     gfxBindPso(pCommands, pass.psos.pVisibility);
     gfxDrawMeshTasksIndirect(pCommands, frameHeap.gpuAddress + offsetof(FrameConstants, params), &frameHeap,
                              offsetof(FrameConstants, drawArgs));
     gfxEndRendering(pCommands);
+    gfxEndLabel(pCommands);
 }
 
 static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
 {
     const glm::uvec2 tileCount = (pass.targetExtent + (GpuShadeTileSize - 1u)) / GpuShadeTileSize;
+    gfxBeginLabel(pCommands, "visibilityShade");
     gfxBindPso(pCommands, pass.psos.pShade);
     gfxDispatch(pCommands, pass.frameHeaps[frameSlot].gpuAddress + offsetof(FrameConstants, params),
                 glm::uvec3(tileCount, 1u));
+    gfxEndLabel(pCommands);
 }
 
 u32 meshPassReadVisibleClusterCount(const MeshPass *pPass, u32 frameSlot)
