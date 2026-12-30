@@ -516,6 +516,17 @@ static void waitRetiredSwapchain(GfxDevice *pDevice, const GfxRetiredSwapchain *
 static void collectRetiredSwapchains(GfxDevice *pDevice, bool forceWaitAll)
 {
     GfxSwapchain *pSwapchain = &pDevice->swapchain;
+    bool hasRetired = false;
+    for (u32 i = 0u; i < MaxRetiredSwapchains; i += 1u)
+    {
+        hasRetired = hasRetired || pSwapchain->retired[i].inUse;
+    }
+    if (!hasRetired)
+    {
+        // Runs every frame, and querying the timeline costs a system call.
+        return;
+    }
+
     u64 completedValue = 0u;
     if (pSwapchain->hPresentTimeline != VK_NULL_HANDLE)
     {

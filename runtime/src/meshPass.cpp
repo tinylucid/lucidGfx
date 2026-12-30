@@ -25,11 +25,11 @@ static bool isSectionValid(const AssetBlobHeader &blob, u64 offsetBytes, u64 cou
 static bool uploadPayload(GfxDevice *pDevice, const GfxGpuHeap *pStagingHeap, const AssetBlobHeader &blob,
                           GfxGpuHeap *pOutHeap);
 static void destroyTargets(MeshPass *pPass);
-static u32 writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc);
+static u32 writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u32 *pOutMeshletCounts);
 static void writeViewParams(const MeshPass &pass, const MeshPassDrawDesc &desc, GpuMeshPassParams *pOutParams);
 static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassInstance &instance,
                                      const glm::dvec3 &cameraPosition);
-static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc &desc,
+static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, const u32 *pMeshletCounts,
                          u32 instanceCount);
 static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, GfxLoadOp loadOp);
 static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
@@ -346,8 +346,9 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands
         return nullptr;
     }
 
-    const u32 instanceCount = writeFrameConstants(pPass, *pDesc);
-    cullClusters(*pPass, pCommands, *pDesc, instanceCount);
+    u32 meshletCounts[MeshPassMaxInstances];
+    const u32 instanceCount = writeFrameConstants(pPass, *pDesc, meshletCounts);
+    cullClusters(*pPass, pCommands, pDesc->frameSlot, meshletCounts, instanceCount);
     gfxBarrier(pCommands, GfxStageCompute, GfxStageIndirect | GfxStageGeometry | GfxStageCompute);
     drawVisibility(*pPass, pCommands, pDesc->frameSlot, GfxLoadOp::Clear);
     gfxBarrier(pCommands, GfxStageRaster, GfxStageCompute);
@@ -356,8 +357,9 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands
     return pPass->pColorTarget;
 }
 
-// Returns the number of instances written.
-static u32 writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc)
+// Returns the number of instances written. The frame heap is write-combined, so reading anything back from it stalls
+// for microseconds; the meshlet count of every written instance is returned in pOutMeshletCounts instead.
+static u32 writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u32 *pOutMeshletCounts)
 {
     const GfxGpuHeap &frameHeap = pPass->frameHeaps[desc.frameSlot];
     FrameConstants *pConstants = asFrameConstants(frameHeap.pCpu);
@@ -385,6 +387,7 @@ static u32 writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc)
         cullParams.instanceIndex = instanceCount;
         pConstants->cullParams[instanceCount] = cullParams;
         pConstants->instances[instanceCount] = buildInstance(mesh, instance, desc.cameraPosition);
+        pOutMeshletCounts[instanceCount] = mesh.meshletCount;
         instanceCount += 1u;
     }
 
@@ -454,18 +457,17 @@ static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassIns
     return data;
 }
 
-static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc &desc,
+static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, const u32 *pMeshletCounts,
                          u32 instanceCount)
 {
-    const GfxGpuHeap &frameHeap = pass.frameHeaps[desc.frameSlot];
-    const FrameConstants *pConstants = asFrameConstants(frameHeap.pCpu);
+    const GfxGpuHeap &frameHeap = pass.frameHeaps[frameSlot];
 
     gfxBindPso(pCommands, pass.psos.pClusterCull);
     for (u32 i = 0u; i < instanceCount; i += 1u)
     {
         const u64 rootAddress = frameHeap.gpuAddress + offsetof(FrameConstants, cullParams) +
                                 (i * sizeof(GpuClusterCullParams));
-        const u32 groupCount = (pConstants->instances[i].meshletCount + GpuCullGroupSize - 1u) / GpuCullGroupSize;
+        const u32 groupCount = (pMeshletCounts[i] + GpuCullGroupSize - 1u) / GpuCullGroupSize;
         gfxDispatch(pCommands, rootAddress, glm::uvec3(groupCount, 1u, 1u));
     }
 }
