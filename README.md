@@ -1,6 +1,6 @@
 # lucidGfx
 
-GPU-driven Vulkan 1.4 renderer for Linux and AMD RADV. `kitchen/` cooks assets offline, and `runtime/` renders the cooked files.
+GPU-driven Vulkan 1.4 renderer for Linux and AMD RADV. `kitchen/` cooks assets offline, and `runtime/` is the renderer.
 
 ## After Cloning or Pulling
 
@@ -14,7 +14,7 @@ build/all-debug/bin/shadercook --all
 build/all-debug/bin/meshcook --input assets/objs/NYMPH.OBJ --output cooked/nymph.meshbin
 ```
 
-`assets/` and `cooked/` are not in git, so bring your own `.obj` files. The first build also compiles the Slang compiler, which takes a few minutes.
+`assets/` and `cooked/` are not in git, so bring your own `.obj` files into `assets/`. The first build also compiles the Slang compiler, which takes a few minutes.
 
 Meshes only need recooking when the `.meshbin` version has changed. The runtime then rejects older files with "Invalid or outdated .meshbin; recook it with meshcook."
 
@@ -35,9 +35,3 @@ build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...
 | `F1` | Debug text (debug builds only) |
 | `F2` | Debug UI |
 | `Esc` | Quit |
-
-## Documentation
-
-* [Development plan](docs/vulkan_1_4_gpu_driven_renderer_development_plan.md)
-* [Project organization and build system](docs/project_build_organization.md), including GPU profiling
-* [C++ coding specification](docs/cpp_coding_specification.md)
