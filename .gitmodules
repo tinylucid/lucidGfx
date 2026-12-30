@@ -10,3 +10,6 @@
 [submodule "third_party/kitchen/fast_obj"]
 	path = third_party/kitchen/fast_obj
 	url = https://github.com/thisistherk/fast_obj.git
+[submodule "third_party/kitchen/slang"]
+	path = third_party/kitchen/slang
+	url = https://github.com/shader-slang/slang.git

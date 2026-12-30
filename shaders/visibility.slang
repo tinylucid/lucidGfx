@@ -14,7 +14,7 @@ struct VertexOutput
     nointerpolation uint clusterIndex : TEXCOORD0;
 };
 
-// Only built-in per-primitive values are safe: slangc 2025.4 omits PerPrimitiveEXT on user-defined fragment inputs,
+// Only built-in per-primitive values are safe: slangc 2026.24.2 omits PerPrimitiveEXT on user-defined fragment inputs,
 // which makes the fragment shader read garbage.
 struct PrimitiveOutput
 {

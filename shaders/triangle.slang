@@ -5,7 +5,7 @@ struct VertexOutput
 };
 
 [shader("vertex")]
-VertexOutput vertexMain(uint vertexIndex : SV_VertexID)
+VertexOutput vertexMain(uint vertexIndex : SV_VulkanVertexID)
 {
     VertexOutput output;
     if (vertexIndex == 0u)

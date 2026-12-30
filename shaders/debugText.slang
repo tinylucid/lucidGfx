@@ -36,7 +36,7 @@ static float2 quadCorner(uint vertexIndex)
 }
 
 [shader("vertex")]
-VertexOutput vertexMain(uint vertexIndex : SV_VertexID, uint instanceIndex : SV_InstanceID)
+VertexOutput vertexMain(uint vertexIndex : SV_VulkanVertexID, uint instanceIndex : SV_VulkanInstanceID)
 {
     GpuDebugTextParams params = *pushData.address;
     GpuDebugTextGlyph *pGlyphs = (GpuDebugTextGlyph*)params.glyphsBda;

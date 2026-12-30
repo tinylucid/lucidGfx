@@ -37,7 +37,7 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 │   └── dashboard/              # GUI + watcher (Phase 2): AssetCooker-style ImGui runner
 ├── third_party/
 │   ├── runtime/                # Submodules: volk, glm
-│   └── kitchen/                # Submodules: meshoptimizer, fast_obj, cgltf, imgui, bc7enc_rdo
+│   └── kitchen/                # Submodules: slang, meshoptimizer, fast_obj, cgltf, imgui, bc7enc_rdo
 ├── assets/                     # Raw source assets: OBJ, glTF Bistro, etc. (gitignored)
 ├── intermediate/               # Per-asset cooked outputs: .clod, .texbin (gitignored)
 └── cooked/                     # Final runtime-ingestible .shdr and .pak files (gitignored)
@@ -68,6 +68,22 @@ A single thin `CMake` configuration generating `Ninja` build files governs the e
 
 Typical workflow: configure once (`cmake --preset all-debug`) and run `ninja -C build/all-debug` for sub-second incremental rebuilds.
 
+Slang has submodules of its own, so fetch them recursively before configuring a preset with `BUILD_KITCHEN=ON`:
+
+```bash
+git submodule update --init --recursive
+```
+
+The first kitchen build also compiles `slangc`, which takes a few minutes. It is always a Release build in `build/slang`, shared by all presets, and is only rebuilt when another Slang commit is checked out or its options change. `shadercook` uses this `slangc`, never one from `PATH`; `--slangc <path>` overrides it. To update Slang:
+
+```bash
+git -C third_party/kitchen/slang fetch --tags
+git -C third_party/kitchen/slang checkout <release tag>
+git -C third_party/kitchen/slang submodule update --init --recursive
+cmake --build --preset all-debug
+build/all-debug/bin/shadercook --all
+```
+
 CMake only builds the cookers; it never cooks assets. After building, cook the shaders from the repository root (required once on a fresh clone, then after shader edits):
 
 ```bash
@@ -88,7 +104,7 @@ Debug builds of `lucid_runtime` pick up recooked shaders while running. After ch
 
 ## 3. Dependency Management
 
-Dependencies are split into **small vendored git submodules** and **heavy system/prebuilt installs**:
+Dependencies are split into **vendored git submodules** and **system/prebuilt installs**:
 
 ### Vendored Git Submodules (`third_party/`)
 
@@ -101,6 +117,8 @@ Kept in-tree for reproducible offline builds and pinned versions:
   * `glm` (header-only math library matching Slang/GPU conventions)
 
 * **`third_party/kitchen/`:**
+
+  * `slang` (shader compiler, pinned to a release tag; `kitchen/shadercook` runs its `slangc` as a separate process, and nothing links it)
 
   * `meshoptimizer` (meshlets + `clusterlod.h` DAG construction)
 
@@ -117,8 +135,6 @@ Kept in-tree for reproducible offline builds and pinned versions:
 Located via `PATH` or environment variables (`VULKAN_SDK`):
 
 * **Vulkan SDK & Headers:** Vulkan 1.4 headers + Khronos validation layers (Mesa RADV provides the ICD on RX 9070 XT).
-
-* **`slangc`:** Prebuilt Slang compiler invoked as an external CLI process by `kitchen/shadercook` (never linked into `runtime`).
 
 * **Linux System Libraries:** Wayland (`wayland-client`) or XCB for WSI, and `liburing` (or direct `io_uring` syscalls) for Phase 3 streaming.
 

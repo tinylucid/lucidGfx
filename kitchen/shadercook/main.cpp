@@ -11,11 +11,7 @@ static bool cookSingle(int argc, char **ppArgv);
 static const char *getArgValue(int argc, char **ppArgv, const char *pFlag, const char *pDefault);
 static void printUsage();
 
-#if defined(LUCID_DEFAULT_SLANGC)
 static constexpr const char *DefaultSlangcPath = LUCID_DEFAULT_SLANGC;
-#else
-static constexpr const char *DefaultSlangcPath = "slangc";
-#endif
 
 int main(int argc, char **ppArgv)
 {
