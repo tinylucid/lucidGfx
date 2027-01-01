@@ -124,6 +124,14 @@
 
   * Nothing accumulates over time, so later techniques, above all shadows, must be free of noise and stable by themselves.
 
+* \[ \] **Shadows of Local Lights:** one cube shadow map per light, rendered once and kept until a caster in its range moves. Cached maps cost nothing per frame besides sampling, and do not flicker.
+
+  * Start with 16-bit depth and 256x256 texels per face, which is 75 MB for the 96 lights of the Bistro. Lights that cover more of the screen may get more.
+
+  * Emissive materials cast no shadows, as they would enclose the light they stand for.
+
+  * Filter in the shading pass at first. Instead of a hardware depth bias, move the shaded point towards the light if its triangle faces the light and away from it otherwise ("Oriented Depth Bias" in [Shadow Techniques from Final Fantasy XVI](https://www.jp.square-enix.com/tech/library/pdf/2023_FFXVIShadowTechPaper.pdf)).
+
 * \[ \] **Sun Shadows on the Frustum Planes:** instead of cascades, project the scene along the sun direction onto the planes of the camera frustum that face the sun, and pack these into one depth atlas ([Crosslight Hull](https://firstfinal.studio/media/demos/crosslight-hull/index.html)). Each point in view belongs to exactly one plane, so there are no seams.
 
   * Cull clusters for every plane on the GPU, with the sun direction for the normal cones. Casters between the frustum and the sun must be drawn as well.
@@ -132,7 +140,7 @@
 
   * The projection follows the camera, so its texels cannot be snapped to the world as those of cascades, and edges may crawl in motion. Render a wider frustum and reuse it until the camera leaves it. Compare the result in motion with a plain, stable shadow map before building on it.
 
-* \[ \] **Shadows of Local Lights:** undecided. Candidates are filtered shadow maps and marching through cooked distance fields.
+* \[ \] **Deferred Shadow Pass (if it is faster):** the same paper filters shadows in a pass of their own, before lighting. Per `8x8` tile it drops lights that are fully in shadow, flags those that are fully visible, and stores one byte per pixel only for the others. The light clusters replace its search for lights. Transparent surfaces, and pixels with several surfaces, still need to filter in place. Its high quality shadows for characters are not needed.
 
 * \[ \] **Discrete Texture Mip Streaming:**
 
