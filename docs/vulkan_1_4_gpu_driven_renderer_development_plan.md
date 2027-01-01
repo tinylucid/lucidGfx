@@ -58,7 +58,7 @@
 
 * \[x\] Implement single-pass Dynamic Rendering: Mesh Shader $\rightarrow$ Reverse-Z `D32_SFLOAT` depth with directly shaded meshlets.
 
-* \[x\] Replace direct shading with an `RG32_UINT` Visibility Buffer (`r = visible_cluster_idx`, `g = triangle_id`). `visible_cluster_idx` indexes a per-frame `GpuVisibleCluster` list written by the culling pass, which already does frustum and normal-cone culling.
+* \[x\] Replace direct shading with an `R32_UINT` Visibility Buffer (`visible_cluster_idx << 7 | triangle_id`). At 4K this draws the Bistro 23% faster than `RG32_UINT`, and it leaves room for 32-bit depth in a 64-bit atomic. `visible_cluster_idx` indexes a per-frame `GpuVisibleCluster` list written by the culling pass, which already does frustum and normal-cone culling.
 
 * \[x\] Add a debug `8x8` compute shading pass that reads the visibility buffer and outputs meshlet ID, triangle ID, LOD level, or interpolated normal colors.
 
@@ -70,9 +70,9 @@
 
 * \[x\] Add a Dear ImGui debug UI (`debugUi`): GPU time per pass, cluster and triangle counts, LOD error threshold, shading and present modes. It draws through `gfx`, not through ImGui's Vulkan backend.
 
-## 3. Phase 2 — Two-Pass HZB, Compute Forward+, & Textures (glTF Bistro)
+## 3. Phase 2 — Two-Pass HZB, Clustered Lighting, & Textures (glTF Bistro)
 
-**Goal:** Validate occlusion culling, material shading, texture cooking/streaming, and scale the cooker into a proper `AssetCooker`-style tool using the glTF Bistro scene.
+**Goal:** Validate occlusion culling, material shading, lighting, anti-aliasing, shadows, texture cooking/streaming, and scale the cooker into a proper `AssetCooker`-style tool using the glTF Bistro scene.
 
 ### Cooker Upgrades
 
@@ -108,11 +108,31 @@
 
   Culling sorts clusters into three bins with one indirect draw each per phase: opaque, alpha-masked (fragment `discard`), and transparent. Transparent clusters write neither depth nor the vis buffer, so they never occlude; they are blended after shading, unsorted.
 
-* \[ \] **Compute Forward+ Shading:**
+* \[ \] **Clustered Compute Shading:**
 
   * \[x\] Implement analytic perspective-correct barycentrics and screen-space UV partial derivatives (`du/dx`, `du/dy`, `dv/dx`, `dv/dy`) in the compute shader, feeding `SampleGrad()` via descriptor heap indices.
 
-  * \[ \] Start with a flat BDA light loop, then add a `16x16` compute tile light-culling pass (LDS min/max depth reduction from finished depth buffer).
+  * \[ \] Cook the `KHR_lights_punctual` lights of the scene into the `.pak`, upload them camera-relative, and add exposure, as their intensities are physical.
+
+  * \[ \] Add a compute pass that writes one light bitmask per cluster (`64x64` pixels, 32 logarithmic depth slices). Clusters need no depth buffer, and one list serves opaque and transparent surfaces alike. In a prototype at 4K with the 96 lights of the Bistro, culling, shading and transparent surfaces took 1.16 ms with clusters, 1.25 ms with `16x16` tiles and depth bounds, and 3.41 ms with a loop over all lights. The loop stays as a debug mode that shows the reference image.
+
+* \[ \] **Anti-Aliasing without History:** rasterize the visibility buffer with 4x MSAA and shade every cluster in a pixel once. There is no G-buffer that would have to hold the extra samples, and only 6% of the pixels in the Bistro contain more than one cluster.
+
+  * In a prototype at 4K this took 0.9 ms more than no anti-aliasing, 8x MSAA took 2.0 ms more, and [visibility TAA with subsample history](https://filmicworlds.com/blog/visibility-taa-and-upsampling-with-subsample-history/) took 3.7 ms more. Ordinary TAA costs only 0.2 ms, but it ghosts and needs motion vectors.
+
+  * Alpha-masked clusters must test every sample, or foliage stays jagged. The depth pyramid must be built from the farthest sample, and transparent surfaces must be blended against all samples.
+
+  * Nothing accumulates over time, so later techniques, above all shadows, must be free of noise and stable by themselves.
+
+* \[ \] **Sun Shadows on the Frustum Planes:** instead of cascades, project the scene along the sun direction onto the planes of the camera frustum that face the sun, and pack these into one depth atlas ([Crosslight Hull](https://firstfinal.studio/media/demos/crosslight-hull/index.html)). Each point in view belongs to exactly one plane, so there are no seams.
+
+  * Cull clusters for every plane on the GPU, with the sun direction for the normal cones. Casters between the frustum and the sun must be drawn as well.
+
+  * Take the depth slope for filtering from the plane of the triangle, which shading already has. Compute shaders have no `ddx`/`ddy`.
+
+  * The projection follows the camera, so its texels cannot be snapped to the world as those of cascades, and edges may crawl in motion. Render a wider frustum and reuse it until the camera leaves it. Compare the result in motion with a plain, stable shadow map before building on it.
+
+* \[ \] **Shadows of Local Lights:** undecided. Candidates are filtered shadow maps and marching through cooked distance fields.
 
 * \[ \] **Discrete Texture Mip Streaming:**
 
@@ -150,9 +170,9 @@
 
 * \[ \] Replace the single screen-space shading dispatch with a 3-pass compute pipeline:
 
-  1. **Mark Pass:** Read `RG32_UINT` visibility buffer, map `(instance_id, local_cluster_idx, bary)` to a per-cluster patch/grid ID (no UV unwrapping required in cooker), and append uncached/dirty patches to a GPU request buffer.
+  1. **Mark Pass:** Read `R32_UINT` visibility buffer, map `(instance_id, local_cluster_idx, bary)` to a per-cluster patch/grid ID (no UV unwrapping required in cooker), and append uncached/dirty patches to a GPU request buffer.
 
-  2. **Shade Pass:** Dispatch compute over visible dirty patches using the Forward+ light list and write results into a pooled VRAM shading atlas.
+  2. **Shade Pass:** Dispatch compute over visible dirty patches using the clustered light lists and write results into a pooled VRAM shading atlas.
 
   3. **Resolve Pass:** Screen-space compute reads `vis_buffer` and fetches cached radiance from the shading atlas.
 
