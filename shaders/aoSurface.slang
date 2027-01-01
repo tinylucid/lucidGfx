@@ -42,16 +42,14 @@ void surfaceMain(uint2 pixel : SV_DispatchThreadID, uniform GpuAmbientOcclusionP
         return;
     }
 
-    Texture2D<uint> visibilityTexture = ResourceDescriptorHeap[pParams->visibilityTextureIndex];
-    uint visibility = visibilityTexture[pixel];
+    uint visibility = loadFirstVisibility(pParams->meshPassBda, pixel);
     uint surface = 0u;
     if (visibility != GpuInvalidVisibility)
     {
-        Texture2D<float> depthTexture = ResourceDescriptorHeap[pParams->depthTextureIndex];
         float3 normal = loadViewNormal(pParams, pixel, visibility);
         RWTexture2D<uint> normalImage = ResourceDescriptorHeap[pParams->normalImageIndex];
         normalImage[pixel] = packNormal(normal);
-        surface = packSurface(pParams->nearPlaneDistance / depthTexture[pixel], normal);
+        surface = packSurface(pParams->nearPlaneDistance / loadFirstDepth(pParams->meshPassBda, pixel), normal);
     }
 
     // Each texel of a mip is a copy of one in the mip below. Alternating between those avoids a bias to one side.

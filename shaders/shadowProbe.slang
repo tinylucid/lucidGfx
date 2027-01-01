@@ -68,8 +68,8 @@ static void probeReceiver(GpuMeshPassParams *pParams, GpuShadowProbeResult *pRes
 
 static void probePixel(GpuMeshPassParams *pParams, GpuShadowProbeResult *pResult, uint2 pixel)
 {
-    Texture2D<uint> visibilityTexture = ResourceDescriptorHeap[pParams->visibilityTextureIndex];
-    uint visibility = visibilityTexture[min(pixel, uint2(pParams->viewportWidth, pParams->viewportHeight) - 1u)];
+    uint2 lastPixel = uint2(pParams->viewportWidth, pParams->viewportHeight) - 1u;
+    uint visibility = loadFirstVisibility(pParams, min(pixel, lastPixel));
     if (visibility == GpuInvalidVisibility)
     {
         return;

@@ -125,6 +125,11 @@ static constexpr ShaderFile ShaderFiles[] =
     { ShaderSet::MeshPass, "aoTrace16.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.traces[1]) },
     { ShaderSet::MeshPass, "aoFilter.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.filter) },
     { ShaderSet::MeshPass, "aoUpsample.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.upsample) },
+    { ShaderSet::MeshPass, "depthPyramidMsaa.comp.shdr", offsetof(LoadedShaders, meshPass.msaaDepthPyramid) },
+    { ShaderSet::MeshPass, "visibilityMaskedMsaa.frag.shdr", offsetof(LoadedShaders, meshPass.msaaMaskedFragment) },
+    { ShaderSet::MeshPass, "visibilityShadeMsaa.comp.shdr", offsetof(LoadedShaders, meshPass.msaaShade) },
+    { ShaderSet::MeshPass, "visibilityShadeEdges.comp.shdr", offsetof(LoadedShaders, meshPass.msaaShadeEdges) },
+    { ShaderSet::MeshPass, "transparentMsaa.frag.shdr", offsetof(LoadedShaders, meshPass.msaaTransparentFragment) },
     { ShaderSet::DebugUi, "debugUi.vert.shdr", offsetof(LoadedShaders, debugUiVertex) },
     { ShaderSet::DebugUi, "debugUi.frag.shdr", offsetof(LoadedShaders, debugUiFragment) }
 };
@@ -189,6 +194,7 @@ struct App
     f32 sunScale = 1.0f;
     f32 exposureStops = 0.0f;
     bool isLightCullingEnabled = true;
+    AntiAliasingSettings antiAliasing{};
     AmbientOcclusionSettings ambientOcclusion{};
     ShadowUiSettings shadowSettings{};
     ShadowProbeResult shadowProbe{};
@@ -588,6 +594,7 @@ static void buildDebugUi(App *pApp)
     settings.sunScale = pApp->sunScale;
     settings.exposureStops = pApp->exposureStops;
     settings.isLightCullingEnabled = pApp->isLightCullingEnabled;
+    settings.antiAliasing = pApp->antiAliasing;
     settings.ambientOcclusion = pApp->ambientOcclusion;
     settings.shadows = pApp->shadowSettings;
     settings.shadows.haveMapSettingsChanged = false;
@@ -606,6 +613,7 @@ static void buildDebugUi(App *pApp)
     pApp->sunScale = settings.sunScale;
     pApp->exposureStops = settings.exposureStops;
     pApp->isLightCullingEnabled = settings.isLightCullingEnabled;
+    pApp->antiAliasing = settings.antiAliasing;
     pApp->ambientOcclusion = settings.ambientOcclusion;
     pApp->shadowSettings = settings.shadows;
     applyShadowSettings(pApp);
@@ -916,13 +924,13 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
 
 static bool resizeMeshPass(App *pApp, GfxCommandBuffer *pCommands, glm::uvec2 extent)
 {
-    if (pApp->meshPass.targetExtent == extent)
+    if (meshPassHasTargets(&pApp->meshPass, extent, &pApp->antiAliasing))
     {
         return true;
     }
 
     waitForSubmittedFrames(pApp);
-    return meshPassResize(&pApp->meshPass, pCommands, extent);
+    return meshPassResize(&pApp->meshPass, pCommands, extent, &pApp->antiAliasing);
 }
 
 static void waitForSubmittedFrames(const App *pApp)
@@ -948,6 +956,7 @@ static void renderMeshes(App *pApp, FramePassRecorder *pRecorder, const GfxRende
     drawDesc.exposureStops = pApp->exposureStops;
     drawDesc.isLightCullingEnabled = pApp->isLightCullingEnabled;
     drawDesc.sunDirection = getSunDirection(*pApp);
+    drawDesc.antiAliasing = pApp->antiAliasing;
     drawDesc.ambientOcclusion = pApp->ambientOcclusion;
     drawDesc.inspectedLight = pApp->shadowSettings.inspectedLight;
     drawDesc.pProbeRequest = pApp->shadowSettings.hasProbeRequest ? &pApp->shadowSettings.probeRequest : nullptr;

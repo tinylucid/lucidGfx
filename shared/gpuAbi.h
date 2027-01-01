@@ -39,12 +39,13 @@ GPU_CONSTEXPR u32 GpuShadingModeDepthPyramid = 6u;
 GPU_CONSTEXPR u32 GpuShadingModeBaseColor = 7u;
 GPU_CONSTEXPR u32 GpuShadingModeLightCount = 8u;
 GPU_CONSTEXPR u32 GpuShadingModeAmbientOcclusion = 9u;
-GPU_CONSTEXPR u32 GpuShadingModeSunShadow = 10u; // The shadow views start here.
-GPU_CONSTEXPR u32 GpuShadingModeSunPlane = 11u;
-GPU_CONSTEXPR u32 GpuShadingModeSunTexelSize = 12u;
-GPU_CONSTEXPR u32 GpuShadingModeLampShadow = 13u;
-GPU_CONSTEXPR u32 GpuShadingModeLampTexelSize = 14u;
-GPU_CONSTEXPR u32 GpuShadingModeCount = 15u;
+GPU_CONSTEXPR u32 GpuShadingModeSurfaceCount = 10u; // How many surfaces of a pixel MSAA shades.
+GPU_CONSTEXPR u32 GpuShadingModeSunShadow = 11u; // The shadow views start here.
+GPU_CONSTEXPR u32 GpuShadingModeSunPlane = 12u;
+GPU_CONSTEXPR u32 GpuShadingModeSunTexelSize = 13u;
+GPU_CONSTEXPR u32 GpuShadingModeLampShadow = 14u;
+GPU_CONSTEXPR u32 GpuShadingModeLampTexelSize = 15u;
+GPU_CONSTEXPR u32 GpuShadingModeCount = 16u;
 GPU_CONSTEXPR u32 GpuFirstShadowShadingMode = GpuShadingModeSunShadow;
 
 GPU_CONSTEXPR u32 GpuInvalidTexture = 0xFFFFFFFFu;
@@ -75,6 +76,10 @@ GPU_CONSTEXPR u32 GpuOccluderTableDepth = 16u;
 GPU_CONSTEXPR u32 GpuMeshPassFlagTestPreviousPyramid = 1u << 0u;
 GPU_CONSTEXPR u32 GpuMeshPassFlagTestAllLights = 1u << 1u; // Ignores the light clusters.
 GPU_CONSTEXPR u32 GpuMeshPassFlagShadows = 1u << 2u;
+GPU_CONSTEXPR u32 GpuMeshPassFlagShadeTriangles = 1u << 3u; // MSAA shades every triangle, not only every cluster.
+
+GPU_CONSTEXPR u32 GpuMaxSampleCount = 8u;
+GPU_CONSTEXPR u32 GpuEdgeGroupSize = 64u;
 
 // Every local light has a cube of shadow maps, in one atlas. Each face sees slightly more than its part of the cube, so
 // that filtering never needs texels of another face.
@@ -383,13 +388,22 @@ struct GPU_ALIGN(16) GpuDepthPyramidParams
     u32 groupCount;
     u32 viewportWidth;
     u32 viewportHeight;
+    u32 sampleCount;
     u32 pad0;
-    u32 pad1;
     GPU_PTR(u32) tileDepthsBda; // Float bits, GpuPyramidMaxTilesPerAxis per row.
     GPU_PTR(u32) finishedGroupCountBda;
 };
 
-// 544 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
+// 16 bytes: how many pixels contain several surfaces. Starts with VkDispatchIndirectCommand.
+struct GPU_ALIGN(16) GpuEdgePixelState
+{
+    u32 groupCountX;
+    u32 groupCountY;
+    u32 groupCountZ;
+    u32 pixelCount;
+};
+
+// 576 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
 struct GPU_ALIGN(16) GpuMeshPassParams
 {
     GPU_PTR(GpuInstanceData) instancesBda;
@@ -437,6 +451,12 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     u32 sunShadowKernelSize;
     u32 inspectedLight; // Shown by the shadow views of local lights.
     u32 ambientOcclusionTextureIndex; // GpuInvalidTexture without it.
+    GPU_PTR(GpuEdgePixelState) edgePixelStateBda; // Only with several samples, like the next one.
+    GPU_PTR(u32) edgePixelsBda; // 16 bits each for x and y.
+    u32 depthTextureIndex;
+    u32 sampleCount; // Of the visibility buffer and the depth.
+    u32 pad1;
+    u32 pad2;
 };
 
 // 208 bytes: root params of the ambient occlusion. Images are for writing, textures for reading.
@@ -457,8 +477,6 @@ struct GPU_ALIGN(16) GpuAmbientOcclusionParams
     float normalOffsetPerDepth; // Keeps surfaces from occluding themselves.
     u32 viewportWidth;
     u32 viewportHeight;
-    u32 visibilityTextureIndex;
-    u32 depthTextureIndex;
     u32 normalTextureIndex;
     u32 normalImageIndex;
     u32 surfaceTextureIndex;
@@ -472,6 +490,8 @@ struct GPU_ALIGN(16) GpuAmbientOcclusionParams
     u32 outputImageIndex;
     float historyWeight; // 0 without any.
     u32 frameIndex; // Varies the noise. Constant without history.
+    u32 pad0;
+    u32 pad1;
 };
 
 // 64 bytes: a point on a tile of a shadow atlas with reversed depth. Texels are relative to the first one of the tile.
@@ -649,7 +669,7 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuCullingState) == 224u, "GpuCullingState must be 224 bytes.");
     static_assert(sizeof(GpuOcclusionView) == 64u, "GpuOcclusionView must be 64 bytes.");
     static_assert(sizeof(GpuDepthPyramidParams) == 48u, "GpuDepthPyramidParams must be 48 bytes.");
-    static_assert(sizeof(GpuMeshPassParams) == 544u, "GpuMeshPassParams must be 544 bytes.");
+    static_assert(sizeof(GpuMeshPassParams) == 576u, "GpuMeshPassParams must be 576 bytes.");
     static_assert(sizeof(GpuAmbientOcclusionParams) == 208u, "GpuAmbientOcclusionParams must be 208 bytes.");
     static_assert(sizeof(GpuShadowCluster) == 8u, "GpuShadowCluster must be 8 bytes.");
     static_assert(sizeof(GpuShadowPassParams) == 32u, "GpuShadowPassParams must be 32 bytes.");

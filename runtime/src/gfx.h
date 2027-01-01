@@ -10,7 +10,7 @@
 
 
 constexpr u32 GfxTimestampSlots = 4u;
-constexpr u32 GfxTimestampsPerSlot = 16u;
+constexpr u32 GfxTimestampsPerSlot = 32u;
 constexpr u32 GfxMaxTextureMips = 13u; // 4096x4096.
 
 struct GfxDevice;
@@ -142,6 +142,7 @@ struct GfxTextureDesc
     GfxFormat format;
     glm::uvec2 extent;
     u32 mipCount; // 0 means 1. At most GfxMaxTextureMips.
+    u32 sampleCount; // 0 means 1, otherwise a power of two. All attachments of a rendering need the same.
     u32 usage; // GfxTextureUsage bitmask.
 };
 

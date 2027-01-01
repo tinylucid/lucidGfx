@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime/src/ambientOcclusion.h"
+#include "runtime/src/meshPass.h"
 #include "runtime/src/arena.h"
 #include "runtime/src/gfx.h"
 #include "runtime/src/shadowUi.h"
@@ -77,6 +78,7 @@ struct DebugUiSettings
     bool isCullingFrozen;
     bool isTurntableEnabled;
     bool isCameraResetRequested;
+    AntiAliasingSettings antiAliasing;
     AmbientOcclusionSettings ambientOcclusion;
     ShadowUiSettings shadows;
 };
@@ -124,7 +126,7 @@ struct DebugUi
     DebugUiHistory history{};
     ShadowUi shadows{};
     f32 scale = 0.0f;
-    f32 sidebarWidth = 280.0f; // Before scaling.
+    f32 sidebarWidth = 320.0f; // Before scaling.
     bool isVisible = false;
     bool wantsPointer = false; // The pointer is over the UI or dragging something in it.
 };

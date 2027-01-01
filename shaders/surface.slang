@@ -1,4 +1,5 @@
 #include "shaders/lightCommon.slang"
+#include "shaders/multisampling.slang"
 #include "shaders/shadowDebug.slang"
 
 // Reconstructs the surface behind a visibility buffer texel and lights it.
@@ -391,6 +392,9 @@ static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, ui
         case GpuShadingModeAmbientOcclusion:
             opacity = 0.0f; // Transparent surfaces have none, and would only hide what is behind them.
             return float3(ambientVisibility);
+        case GpuShadingModeSurfaceCount:
+            opacity = 0.0f;
+            return float3(0.02f);
         case GpuShadingModeMaterialId:
             return hashColor(cluster.materialId);
         default:

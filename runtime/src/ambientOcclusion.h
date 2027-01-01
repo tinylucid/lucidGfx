@@ -75,8 +75,6 @@ struct AmbientOcclusionDrawDesc
     glm::mat4 relativeToClip;
     glm::dvec3 cameraPosition;
     u64 meshPassParamsAddress; // GpuMeshPassParams of this frame.
-    const GfxRenderView *pVisibility;
-    const GfxRenderView *pDepth;
 };
 
 [[nodiscard]] bool ambientOcclusionCreate(GfxDevice *pDevice, const AmbientOcclusionShaders *pShaders,

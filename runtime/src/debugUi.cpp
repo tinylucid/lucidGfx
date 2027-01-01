@@ -6,6 +6,7 @@
 #include <glm/common.hpp>
 #include <glm/exponential.hpp>
 #include <glm/gtc/color_space.hpp>
+#include <glm/integer.hpp>
 #include <glm/vec3.hpp>
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -37,14 +38,20 @@ static constexpr f64 NanosPerMilli = 1000000.0;
 static constexpr f32 MinOcclusionRadius = 0.1f;
 static constexpr f32 MaxOcclusionRadius = 10.0f;
 
+static constexpr const char *AntiAliasingNames[] = { "None", "MSAA" };
+static_assert(ARRAY_COUNT(AntiAliasingNames) == static_cast<u32>(AntiAliasingMode::Count), "Missing mode name.");
+
+static constexpr const char *SampleCountNames[] = { "2x", "4x", "8x" };
+
 static constexpr const char *OcclusionQualityNames[] = { "8 Samples", "16 Samples" };
 static_assert(ARRAY_COUNT(OcclusionQualityNames) == static_cast<u32>(AmbientOcclusionQuality::Count),
               "Missing quality name.");
 
 static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triangle ID", "Normal", "LOD Level",
                                                     "Material ID", "Depth Pyramid", "Base Color", "Light Count",
-                                                    "Ambient Occlusion", "Sun: Shadow", "Sun: Planes",
-                                                    "Sun: Texel Size", "Lamp: Shadow", "Lamp: Texel Size" };
+                                                    "Ambient Occlusion", "Surface Count", "Sun: Shadow",
+                                                    "Sun: Planes", "Sun: Texel Size", "Lamp: Shadow",
+                                                    "Lamp: Texel Size" };
 static_assert(ARRAY_COUNT(ShadingModeNames) == GpuShadingModeCount, "Every shading mode needs a name.");
 
 struct ControlInfo
@@ -145,6 +152,8 @@ static void buildRendererTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSet
 static void buildProfilerTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
 static void buildShadowsTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
 static void buildOcclusionTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildAntiAliasingTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildMsaaSettings(AntiAliasingSettings *pSettings);
 static void buildSummary(const DebugUi &ui, const DebugUiStats &stats);
 static void buildSummaryCell(const char *pLabel, const char *pValue);
 static void recordHistory(const DebugUiStats &stats, DebugUiHistory *pHistory);
@@ -175,6 +184,7 @@ static constexpr SidebarTab SidebarTabs[] =
     { "Renderer", buildRendererTab },
     { ShadowsTabName, buildShadowsTab },
     { "AO", buildOcclusionTab },
+    { "AA", buildAntiAliasingTab },
     { "Profiler", buildProfilerTab }
 };
 
@@ -594,6 +604,59 @@ static void buildOcclusionTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSe
     }
     ImGui::EndDisabled();
     uiEndPanel();
+}
+
+static void buildAntiAliasingTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings)
+{
+    if (stats.totalClusterCount == 0u)
+    {
+        ImGui::TextDisabled("There is no mesh to smooth.");
+        return;
+    }
+    if (!uiBeginPanel("Anti-Aliasing"))
+    {
+        uiEndPanel();
+        return;
+    }
+
+    AntiAliasingSettings *pAntiAliasing = &pSettings->antiAliasing;
+    u32 mode = static_cast<u32>(pAntiAliasing->mode);
+    uiCombo("Technique", "The Profiler tab shows what each costs.", AntiAliasingNames, ARRAY_COUNT(AntiAliasingNames),
+            &mode);
+    pAntiAliasing->mode = static_cast<AntiAliasingMode>(mode);
+    switch (pAntiAliasing->mode)
+    {
+        case AntiAliasingMode::Msaa:
+            buildMsaaSettings(pAntiAliasing);
+            break;
+        case AntiAliasingMode::None:
+        case AntiAliasingMode::Count:
+            break;
+    }
+
+    bool isShown = pSettings->shadingMode == GpuShadingModeSurfaceCount;
+    if (uiCheckbox("View", "Pixels that are shaded for more than one surface, from green for 2 to red for 4.",
+                   "Surface Count", &isShown))
+    {
+        pSettings->shadingMode = isShown ? GpuShadingModeSurfaceCount : GpuShadingModeLit;
+    }
+
+    uiBeginRow("");
+    if (ImGui::Button("Reset", ImVec2(-FLT_MIN, 0.0f)))
+    {
+        *pAntiAliasing = AntiAliasingSettings{};
+    }
+    uiEndPanel();
+}
+
+static void buildMsaaSettings(AntiAliasingSettings *pSettings)
+{
+    u32 index = static_cast<u32>(glm::findMSB(pSettings->msaaSampleCount)) - 1u;
+    uiCombo("Samples", "Of the visibility buffer and the depth, per pixel.", SampleCountNames,
+            ARRAY_COUNT(SampleCountNames), &index);
+    pSettings->msaaSampleCount = 2u << index;
+    uiCheckbox("Shade", "Otherwise, neighbors from the same cluster are shaded once. That is faster, but edges\n"
+               "between two sides of a small object may stay jagged.", "Every Triangle", &pSettings->shadesTriangles);
 }
 
 static void buildSummary(const DebugUi &ui, const DebugUiStats &stats)

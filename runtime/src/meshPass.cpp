@@ -29,14 +29,15 @@ static_assert(GpuSamplerMaterial == static_cast<u32>(GfxSampler::AnisotropicRepe
 static_assert(MeshPassMaxVisibleClusters <= GpuVisibilityMaxClusters, "Cluster indices must fit the texel.");
 static_assert(GpuPyramidMaxMips <= GfxMaxTextureMips, "The depth pyramid needs more mips than textures can have.");
 
-// Written by the host once per frame. cullingState is the initial state, which the final one replaces for readback.
 static constexpr f32 UnlimitedOcclusionRadius = 1.0e30f;
 
+// Written by the host once per frame. cullingState is the initial state, which the final one replaces for readback.
 struct FrameConstants
 {
     GpuMeshPassParams params[GpuCullDrawCount];
     GpuDepthPyramidParams pyramidParams;
     GpuCullingState cullingState;
+    GpuEdgePixelState edgePixelState;
     GpuLight lights[MeshPassMaxLights];
     GpuInstanceData instances[MeshPassMaxInstances];
 };
@@ -60,6 +61,8 @@ static bool uploadGeometry(MeshPass *pPass, const GfxGpuHeap *pStagingHeap, u64 
 static void destroyTargets(MeshPass *pPass);
 static bool createDepthPyramid(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent);
 static bool createLightMasks(MeshPass *pPass, glm::uvec2 extent);
+static u32 getSampleCount(const AntiAliasingSettings &settings);
+static bool createEdgePixelList(MeshPass *pPass, glm::uvec2 extent, u32 sampleCount);
 static u32 getLightClusterCount(glm::uvec2 extent);
 static bool hasSunlight(const MeshPass &pass, const MeshPassDrawDesc &desc);
 static u64 updateSunShadow(MeshPass *pPass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc &desc, u32 frameSlot);
@@ -185,9 +188,22 @@ static bool createPsos(GfxDevice *pDevice, const MeshPassShaders &shaders, MeshP
     transparentDesc.pColorTargets = &blendedTarget;
     transparentDesc.depthMode = GfxDepthMode::ReadOnly;
     psos.pTransparent = gfxCreateGraphicsPso(pDevice, &transparentDesc);
+
+    GfxGraphicsPsoDesc msaaMaskedDesc = maskedDesc;
+    msaaMaskedDesc.fragment = shaders.msaaMaskedFragment;
+    GfxGraphicsPsoDesc msaaTransparentDesc = transparentDesc;
+    msaaTransparentDesc.fragment = shaders.msaaTransparentFragment;
+    msaaTransparentDesc.depthMode = GfxDepthMode::Disabled; // The shader tests the depth.
+    psos.pMsaaDepthPyramid = gfxCreateComputePso(pDevice, &shaders.msaaDepthPyramid);
+    psos.pMsaaMasked = gfxCreateGraphicsPso(pDevice, &msaaMaskedDesc);
+    psos.pMsaaShade = gfxCreateComputePso(pDevice, &shaders.msaaShade);
+    psos.pMsaaShadeEdges = gfxCreateComputePso(pDevice, &shaders.msaaShadeEdges);
+    psos.pMsaaTransparent = gfxCreateGraphicsPso(pDevice, &msaaTransparentDesc);
     if ((psos.pClusterCull == nullptr) || (psos.pClusterRetest == nullptr) || (psos.pDepthPyramid == nullptr) ||
         (psos.pVisibility == nullptr) || (psos.pMasked == nullptr) || (psos.pShade == nullptr) ||
-        (psos.pTransparent == nullptr) || (psos.pLightCull == nullptr))
+        (psos.pTransparent == nullptr) || (psos.pLightCull == nullptr) || (psos.pMsaaDepthPyramid == nullptr) ||
+        (psos.pMsaaMasked == nullptr) || (psos.pMsaaShade == nullptr) || (psos.pMsaaShadeEdges == nullptr) ||
+        (psos.pMsaaTransparent == nullptr))
     {
         destroyPsos(&psos);
         return false;
@@ -207,6 +223,11 @@ static void destroyPsos(MeshPassPsos *pPsos)
     gfxDestroyPso(pPsos->pShade);
     gfxDestroyPso(pPsos->pTransparent);
     gfxDestroyPso(pPsos->pLightCull);
+    gfxDestroyPso(pPsos->pMsaaDepthPyramid);
+    gfxDestroyPso(pPsos->pMsaaMasked);
+    gfxDestroyPso(pPsos->pMsaaShade);
+    gfxDestroyPso(pPsos->pMsaaShadeEdges);
+    gfxDestroyPso(pPsos->pMsaaTransparent);
     *pPsos = MeshPassPsos{};
 }
 
@@ -726,18 +747,33 @@ bool meshPassSetShaders(MeshPass *pPass, const MeshPassShaders *pShaders)
     return true;
 }
 
-bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent)
+bool meshPassHasTargets(const MeshPass *pPass, glm::uvec2 extent, const AntiAliasingSettings *pAntiAliasing)
 {
-    if ((pPass == nullptr) || (pCommands == nullptr))
+    return (pPass != nullptr) && (pAntiAliasing != nullptr) && (pPass->targetExtent == extent) &&
+           (pPass->sampleCount == getSampleCount(*pAntiAliasing));
+}
+
+static u32 getSampleCount(const AntiAliasingSettings &settings)
+{
+    return (settings.mode == AntiAliasingMode::Msaa) ? settings.msaaSampleCount : 1u;
+}
+
+bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent,
+                    const AntiAliasingSettings *pAntiAliasing)
+{
+    if ((pPass == nullptr) || (pCommands == nullptr) || (pAntiAliasing == nullptr))
     {
         return false;
     }
 
     destroyTargets(pPass);
+    const u32 sampleCount = getSampleCount(*pAntiAliasing);
+    ASSERT(sampleCount <= GpuMaxSampleCount);
 
     GfxTextureDesc visibilityDesc{};
     visibilityDesc.format = VisibilityFormat;
     visibilityDesc.extent = extent;
+    visibilityDesc.sampleCount = sampleCount;
     visibilityDesc.usage = GfxTextureUsageColorTarget | GfxTextureUsageSampled;
     pPass->pVisibilityTarget = gfxCreateTexture(pPass->pDevice, pCommands, &visibilityDesc);
 
@@ -745,6 +781,7 @@ bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 ext
     GfxTextureDesc depthDesc{};
     depthDesc.format = GfxFormat::D32Float;
     depthDesc.extent = extent;
+    depthDesc.sampleCount = sampleCount;
     depthDesc.usage = GfxTextureUsageDepthTarget | GfxTextureUsageSampled;
     pPass->pDepthTarget = gfxCreateTexture(pPass->pDevice, pCommands, &depthDesc);
 
@@ -756,14 +793,30 @@ bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 ext
 
     if ((pPass->pVisibilityTarget == nullptr) || (pPass->pDepthTarget == nullptr) ||
         (pPass->pColorTarget == nullptr) || !createDepthPyramid(pPass, pCommands, extent) ||
-        !createLightMasks(pPass, extent) || !ambientOcclusionResize(&pPass->ambientOcclusion, pCommands, extent))
+        !createLightMasks(pPass, extent) || !createEdgePixelList(pPass, extent, sampleCount) ||
+        !ambientOcclusionResize(&pPass->ambientOcclusion, pCommands, extent))
     {
         platformLogError("Failed to create the mesh pass render targets.");
         destroyTargets(pPass);
         return false;
     }
     pPass->targetExtent = extent;
+    pPass->sampleCount = sampleCount;
     return true;
+}
+
+// Has room for all pixels, so that appending needs no check.
+static bool createEdgePixelList(MeshPass *pPass, glm::uvec2 extent, u32 sampleCount)
+{
+    if (sampleCount == 1u)
+    {
+        return true;
+    }
+
+    const u64 listSizeBytes = static_cast<u64>(extent.x) * extent.y * sizeof(u32);
+    pPass->edgePixelHeap = gfxCreateGpuHeap(pPass->pDevice, sizeof(GpuEdgePixelState) + listSizeBytes,
+                                            GfxMemoryType::GpuOnly);
+    return pPass->edgePixelHeap.gpuAddress != 0u;
 }
 
 // Every texel covers exactly 2x2 texels of the mip below, because rounding up to powers of two leaves no remainder.
@@ -816,6 +869,7 @@ static void destroyTargets(MeshPass *pPass)
 {
     ambientOcclusionDestroyTargets(&pPass->ambientOcclusion);
     gfxDestroyGpuHeap(&pPass->lightMaskHeap);
+    gfxDestroyGpuHeap(&pPass->edgePixelHeap);
     gfxDestroyTexture(pPass->pDepthPyramid);
     pPass->pDepthPyramid = nullptr;
     pPass->pyramidMipCount = 0u;
@@ -916,8 +970,6 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
         occlusionDesc.relativeToClip = pDesc->relativeToClip;
         occlusionDesc.cameraPosition = pDesc->cameraPosition;
         occlusionDesc.meshPassParamsAddress = getParamsAddress(*pPass, slot, 0u);
-        occlusionDesc.pVisibility = pPass->pVisibilityTarget;
-        occlusionDesc.pDepth = pPass->pDepthTarget;
         framePassBegin(pRecorder, FramePass::AmbientOcclusion);
         ambientOcclusionRecord(&pPass->ambientOcclusion, pCommands, slot, &occlusionDesc);
         framePassEnd(pRecorder);
@@ -937,8 +989,23 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
 
     framePassBegin(pRecorder, FramePass::Shade);
     gfxBarrier(pCommands, GfxStageCompute | GfxStageRaster, GfxStageCompute);
+    if (pPass->sampleCount > 1u)
+    {
+        gfxCopyGpuHeap(pCommands, &pPass->edgePixelHeap, 0u, &pPass->frameHeaps[slot],
+                       offsetof(FrameConstants, edgePixelState), sizeof(GpuEdgePixelState));
+    }
     shadeVisibility(*pPass, pCommands, slot);
     framePassEnd(pRecorder);
+
+    if (pPass->sampleCount > 1u)
+    {
+        framePassBegin(pRecorder, FramePass::ShadeEdges);
+        gfxBarrier(pCommands, GfxStageCompute, GfxStageCompute | GfxStageIndirect);
+        gfxBindPso(pCommands, pPass->psos.pMsaaShadeEdges);
+        gfxDispatchIndirect(pCommands, getParamsAddress(*pPass, slot, 0u), &pPass->edgePixelHeap,
+                            offsetof(GpuEdgePixelState, groupCountX));
+        framePassEnd(pRecorder);
+    }
 
     if (pPass->hasClusters[GpuCullBinTransparent])
     {
@@ -1009,6 +1076,10 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u
     }
 
     pConstants->cullingState = makeInitialCullingState(*pPass);
+    GpuEdgePixelState edgePixelState{};
+    edgePixelState.groupCountY = 1u;
+    edgePixelState.groupCountZ = 1u;
+    pConstants->edgePixelState = edgePixelState;
 
     GpuMeshPassParams params{};
     params.instancesBda = frameHeap.gpuAddress + offsetof(FrameConstants, instances);
@@ -1016,6 +1087,11 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u
     params.shadingMode = desc.shadingMode;
     params.visibilityTextureIndex = gfxGetSampledIndex(pPass->pVisibilityTarget);
     params.outputTextureIndex = gfxGetStorageIndex(pPass->pColorTarget, 0u);
+    params.depthTextureIndex = gfxGetSampledIndex(pPass->pDepthTarget);
+    params.sampleCount = pPass->sampleCount;
+    params.edgePixelStateBda = pPass->edgePixelHeap.gpuAddress;
+    params.edgePixelsBda = pPass->edgePixelHeap.gpuAddress + sizeof(GpuEdgePixelState);
+    params.flags |= desc.antiAliasing.shadesTriangles ? GpuMeshPassFlagShadeTriangles : 0u;
     params.cullTasksBda = pPass->cullTaskHeap.gpuAddress;
     params.cullingStateBda = pPass->cullingStateHeap.gpuAddress;
     params.retestClustersBda = pPass->retestClusterHeap.gpuAddress;
@@ -1075,6 +1151,7 @@ static void writePyramidParams(const MeshPass &pass, const GfxGpuHeap &frameHeap
     params.groupCount = groupCount.x * groupCount.y;
     params.viewportWidth = pass.targetExtent.x;
     params.viewportHeight = pass.targetExtent.y;
+    params.sampleCount = pass.sampleCount;
     params.tileDepthsBda = pass.pyramidTileHeap.gpuAddress;
     params.finishedGroupCountBda = pass.cullingStateHeap.gpuAddress +
                                    offsetof(GpuCullingState, finishedPyramidGroupCount);
@@ -1229,7 +1306,7 @@ static void retestClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u3
 static void buildDepthPyramid(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
 {
     const glm::uvec2 groupCount = (pass.targetExtent + (GpuPyramidTileSize - 1u)) / GpuPyramidTileSize;
-    gfxBindPso(pCommands, pass.psos.pDepthPyramid);
+    gfxBindPso(pCommands, (pass.sampleCount > 1u) ? pass.psos.pMsaaDepthPyramid : pass.psos.pDepthPyramid);
     gfxDispatch(pCommands, pass.frameHeaps[frameSlot].gpuAddress + offsetof(FrameConstants, pyramidParams),
                 glm::uvec3(groupCount, 1u));
 }
@@ -1267,7 +1344,7 @@ static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u3
     drawBin(pass, pCommands, frameSlot, phase, GpuCullBinOpaque);
     if (pass.hasClusters[GpuCullBinMasked])
     {
-        gfxBindPso(pCommands, pass.psos.pMasked);
+        gfxBindPso(pCommands, (pass.sampleCount > 1u) ? pass.psos.pMsaaMasked : pass.psos.pMasked);
         drawBin(pass, pCommands, frameSlot, phase, GpuCullBinMasked);
     }
     gfxEndRendering(pCommands);
@@ -1283,6 +1360,8 @@ static void cullLights(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 fr
 
 static void drawTransparent(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
 {
+    // The color has a single sample, so a depth with several cannot be attached.
+    const bool isMultisampled = pass.sampleCount > 1u;
     GfxColorAttachment colorAttachment{};
     colorAttachment.pRenderView = pass.pColorTarget;
     colorAttachment.load = GfxLoadOp::Load;
@@ -1296,10 +1375,10 @@ static void drawTransparent(const MeshPass &pass, GfxCommandBuffer *pCommands, u
     GfxRenderingDesc renderingDesc{};
     renderingDesc.pColors = &colorAttachment;
     renderingDesc.colorCount = 1u;
-    renderingDesc.pDepth = &depthAttachment;
+    renderingDesc.pDepth = isMultisampled ? nullptr : &depthAttachment;
 
     gfxBeginRendering(pCommands, &renderingDesc);
-    gfxBindPso(pCommands, pass.psos.pTransparent);
+    gfxBindPso(pCommands, isMultisampled ? pass.psos.pMsaaTransparent : pass.psos.pTransparent);
     for (u32 phase = 0u; phase < GpuCullPhaseCount; phase += 1u)
     {
         drawBin(pass, pCommands, frameSlot, phase, GpuCullBinTransparent);
@@ -1317,7 +1396,7 @@ static void drawBin(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frame
 static void shadeVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
 {
     const glm::uvec2 tileCount = (pass.targetExtent + (GpuShadeTileSize - 1u)) / GpuShadeTileSize;
-    gfxBindPso(pCommands, pass.psos.pShade);
+    gfxBindPso(pCommands, (pass.sampleCount > 1u) ? pass.psos.pMsaaShade : pass.psos.pShade);
     gfxDispatch(pCommands, getParamsAddress(pass, frameSlot, 0u), glm::uvec3(tileCount, 1u));
 }
 

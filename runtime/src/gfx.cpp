@@ -132,6 +132,7 @@ struct GfxRenderView
     VkImageView hImageView = VK_NULL_HANDLE;
     GfxFormat format = GfxFormat::Undefined;
     glm::uvec2 extent{ 0u, 0u };
+    u32 sampleCount = 1u;
     bool inUse = false;
 };
 
@@ -895,7 +896,7 @@ static void transitionImageLayout(VkCommandBuffer hCmd, VkImage hImage, VkImageA
     vkCmdPipelineBarrier2(hCmd, &depInfo);
 }
 
-static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 extent, u32 colorCount)
+static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 extent, u32 colorCount, u32 sampleCount)
 {
     VkViewport viewport{};
     viewport.x = 0.0f;
@@ -918,10 +919,11 @@ static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 exte
     vkCmdSetPrimitiveTopology(hCmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
     vkCmdSetPrimitiveRestartEnable(hCmd, VK_FALSE);
     vkCmdSetPolygonModeEXT(hCmd, VK_POLYGON_MODE_FILL);
-    vkCmdSetRasterizationSamplesEXT(hCmd, VK_SAMPLE_COUNT_1_BIT);
+    const VkSampleCountFlagBits samples = static_cast<VkSampleCountFlagBits>(sampleCount);
+    vkCmdSetRasterizationSamplesEXT(hCmd, samples);
 
     const VkSampleMask sampleMask = 0xFFFFFFFFu;
-    vkCmdSetSampleMaskEXT(hCmd, VK_SAMPLE_COUNT_1_BIT, &sampleMask);
+    vkCmdSetSampleMaskEXT(hCmd, samples, &sampleMask);
     vkCmdSetAlphaToCoverageEnableEXT(hCmd, VK_FALSE);
     vkCmdSetAlphaToOneEnableEXT(hCmd, VK_FALSE);
     vkCmdSetCullMode(hCmd, VK_CULL_MODE_NONE);
@@ -1849,6 +1851,7 @@ GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands,
     pTexture->pDevice = pDevice;
     pTexture->format = pDesc->format;
     pTexture->extent = pDesc->extent;
+    pTexture->sampleCount = glm::max(pDesc->sampleCount, 1u);
     pTexture->inUse = true;
 
     VkImageCreateInfo imageInfo{};
@@ -1860,7 +1863,7 @@ GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands,
     imageInfo.extent.depth = 1u;
     imageInfo.mipLevels = mipCount;
     imageInfo.arrayLayers = 1u;
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.samples = static_cast<VkSampleCountFlagBits>(pTexture->sampleCount);
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = toVkImageUsage(pDesc->usage);
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -2763,7 +2766,10 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
     }
 
     vkCmdBeginRendering(pCommands->hCommandBuffer, &renderingInfo);
-    setDefaultGraphicsDynamicState(pCommands->hCommandBuffer, renderExtent, count);
+    // Views of the swapchain have a count of 0, which also means one sample.
+    const GfxRenderView *pFirstView = (count > 0u) ? pDesc->pColors[0].pRenderView : pDesc->pDepth->pRenderView;
+    setDefaultGraphicsDynamicState(pCommands->hCommandBuffer, renderExtent, count,
+                                   glm::max(pFirstView->sampleCount, 1u));
 }
 
 void gfxEndRendering(GfxCommandBuffer *pCommands)

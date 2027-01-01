@@ -45,6 +45,22 @@ struct MeshPassScene
     glm::vec3 cameraBackward;
 };
 
+// To add another technique, add it here and to the names in debugUi.cpp, with its settings below. meshPass.cpp decides
+// by it which targets and passes it needs.
+enum class AntiAliasingMode : u32
+{
+    None = 0u,
+    Msaa = 1u, // Of the visibility buffer. Shades every surface of a pixel once, and needs no history.
+    Count = 2u
+};
+
+struct AntiAliasingSettings
+{
+    AntiAliasingMode mode = AntiAliasingMode::Msaa;
+    u32 msaaSampleCount = 4u; // 2, 4 or 8.
+    bool shadesTriangles = false; // Otherwise, MSAA shades triangles of the same cluster once.
+};
+
 struct MeshPassDrawDesc
 {
     glm::dvec3 cameraPosition;
@@ -57,6 +73,7 @@ struct MeshPassDrawDesc
     f32 exposureStops; // On top of that.
     bool isLightCullingEnabled; // Otherwise, every pixel tests all lights, with the same result.
     glm::vec3 sunDirection; // Towards the sun.
+    AntiAliasingSettings antiAliasing; // Must need the same targets as in meshPassResize.
     AmbientOcclusionSettings ambientOcclusion;
     u32 inspectedLight; // Shown by the shadow views of local lights.
     const ShadowProbeRequest *pProbeRequest; // Null without any questions.
@@ -81,6 +98,11 @@ struct MeshPassShaders
     ShadowPassShaders shadow;
     ShadowPassShaders sunShadow;
     GfxShaderStage shadowProbe;
+    GfxShaderStage msaaDepthPyramid;
+    GfxShaderStage msaaMaskedFragment;
+    GfxShaderStage msaaShade;
+    GfxShaderStage msaaShadeEdges;
+    GfxShaderStage msaaTransparentFragment;
     AmbientOcclusionShaders ambientOcclusion;
 };
 
@@ -93,6 +115,11 @@ struct MeshPassPsos
     GfxPso *pMasked;
     GfxPso *pShade;
     GfxPso *pTransparent;
+    GfxPso *pMsaaDepthPyramid;
+    GfxPso *pMsaaMasked;
+    GfxPso *pMsaaShade;
+    GfxPso *pMsaaShadeEdges;
+    GfxPso *pMsaaTransparent;
     GfxPso *pLightCull;
 };
 
@@ -167,6 +194,7 @@ struct MeshPass
     GfxGpuHeap cullingStateHeap{};
     GfxGpuHeap pyramidTileHeap{};
     GfxGpuHeap lightMaskHeap{}; // Depends on the targets. Empty without lights.
+    GfxGpuHeap edgePixelHeap{}; // The state and the list. Empty without MSAA.
     GfxRenderView *pVisibilityTarget = nullptr;
     GfxRenderView *pDepthTarget = nullptr;
     GfxRenderView *pColorTarget = nullptr;
@@ -175,6 +203,7 @@ struct MeshPass
     bool hasPyramid = false; // Built by the last frame that was not frozen.
     MeshPassPyramidView pyramidView{};
     glm::uvec2 targetExtent{ 0u, 0u };
+    u32 sampleCount = 1u; // Of the visibility and depth targets.
     MeshPassMesh *pMeshes = nullptr;
     AssetPakLight *pLights = nullptr;
     glm::dvec3 sceneCenter{ 0.0 }; // Bounds of a .pak.
@@ -210,7 +239,11 @@ void meshPassDestroy(MeshPass *pPass);
 // The GPU must have finished all frames that used the pass before either of these calls.
 // Keeps the current shaders on failure.
 [[nodiscard]] bool meshPassSetShaders(MeshPass *pPass, const MeshPassShaders *pShaders);
-[[nodiscard]] bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent);
+[[nodiscard]] bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent,
+                                  const AntiAliasingSettings *pAntiAliasing);
+// Whether the targets fit, or meshPassResize must be called.
+[[nodiscard]] bool meshPassHasTargets(const MeshPass *pPass, glm::uvec2 extent,
+                                      const AntiAliasingSettings *pAntiAliasing);
 
 // Records the passes from CullFirst to ShadowProbe and returns the shaded linear color target, ready to be blitted.
 // Call at most once per frame.

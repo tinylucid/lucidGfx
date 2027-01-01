@@ -118,11 +118,17 @@
 
   * \[x\] Add a compute pass that writes one light bitmask per cluster (`64x64` pixels, 32 logarithmic depth slices). Clusters need no depth buffer, and one list serves opaque and transparent surfaces alike. In a prototype at 4K with the 96 lights of the Bistro, culling, shading and transparent surfaces took 1.16 ms with clusters, 1.25 ms with `16x16` tiles and depth bounds, and 3.41 ms with a loop over all lights. The loop stays as a switch in the debug UI that shows the reference image.
 
-* \[ \] **Anti-Aliasing without History:** rasterize the visibility buffer with 4x MSAA and shade every cluster in a pixel once. There is no G-buffer that would have to hold the extra samples, and only 6% of the pixels in the Bistro contain more than one cluster.
+* \[x\] **Anti-Aliasing without History:** the visibility buffer and the depth have 4 samples per pixel (MSAA), and every cluster in a pixel is shaded once. There is no G-buffer that would have to hold the extra samples, and only 8% of the pixels in a view of a street contain more than one cluster. The AA tab of the debug UI selects the technique and its parameters, so that others can be compared with it.
 
-  * In a prototype at 4K this took 0.9 ms more than no anti-aliasing, 8x MSAA took 2.0 ms more, and [visibility TAA with subsample history](https://filmicworlds.com/blog/visibility-taa-and-upsampling-with-subsample-history/) took 3.7 ms more. Ordinary TAA costs only 0.2 ms, but it ghosts and needs motion vectors.
+  * In a view of a street at 4K, 2x takes 0.8 ms more than no anti-aliasing, 4x 1.7 ms, and 8x 3.5 ms. With 4x, 0.7 ms are for drawing, 0.75 ms for the edges, and the rest for the depth pyramid and transparent surfaces. Shading every triangle instead of every cluster takes another 1.2 ms, without a clear difference.
 
-  * Alpha-masked clusters must test every sample, or foliage stays jagged. The depth pyramid must be built from the farthest sample, and transparent surfaces must be blended against all samples.
+  * Pixels with several surfaces go into a list, and a pass of their own shades them. Shading them in place would make whole waves wait for a few pixels.
+
+  * Alpha-masked clusters test every sample, or foliage would stay jagged. The depth pyramid takes the farthest sample. Passes that need one surface per pixel, such as the ambient occlusion, use the first sample.
+
+  * Transparent surfaces have a single sample. They test the depth of all samples themselves, so they are smooth where opaque surfaces cover them, but their own edges are not.
+
+  * In a prototype, [visibility TAA with subsample history](https://filmicworlds.com/blog/visibility-taa-and-upsampling-with-subsample-history/) took four times as long as 4x MSAA did there. Ordinary TAA costs only 0.2 ms, but it ghosts and needs motion vectors.
 
   * Nothing in the image accumulates over time, so later techniques, above all shadows, must be free of noise and stable by themselves. The only exception is the ambient occlusion, which has a history of its own.
 
@@ -159,7 +165,6 @@
   * A pattern and filter of only 4x4 texels left visible tiles that flickered in motion. The larger ones removed the tiles, but soft clouds of noise still seemed to boil while walking.
   * So each frame blends 10% of new occlusion into that of the last frame, found again through its depth. This cuts the change of a point per step to a fifth. The original is not stable without a temporal filter either. Moving objects will need motion vectors here.
   * There is no G-buffer, so the first pass derives normals from the visibility buffer.
-  * With MSAA, only that first pass has to change: it would pick one sample per pixel.
 
 * \[ \] **Deferred Shadow Pass (if it is faster):** the paper from Final Fantasy XVI filters shadows in a pass of their own, before lighting. Per `8x8` tile it drops lights that are fully in shadow, flags those that are fully visible, and stores one byte per pixel only for the others. The light clusters replace its search for lights. Transparent surfaces, and pixels with several surfaces, still need to filter in place. Its high quality shadows for characters are not needed.
 

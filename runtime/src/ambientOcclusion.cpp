@@ -283,8 +283,6 @@ static GpuAmbientOcclusionParams makeParams(const AmbientOcclusion &occlusion, c
     params.mipBias = glm::log2(projectionY * static_cast<f32>(occlusion.extent.y) * 0.5f) + MipBias;
     params.normalOffsetPerDepth = glm::sqrt(2.0f) / (projectionX * static_cast<f32>(occlusion.extent.x));
 
-    params.visibilityTextureIndex = gfxGetSampledIndex(desc.pVisibility);
-    params.depthTextureIndex = gfxGetSampledIndex(desc.pDepth);
     params.normalTextureIndex = gfxGetSampledIndex(occlusion.pNormals);
     params.normalImageIndex = gfxGetStorageIndex(occlusion.pNormals, 0u);
     params.surfaceTextureIndex = gfxGetSampledIndex(occlusion.pSurfaces);
