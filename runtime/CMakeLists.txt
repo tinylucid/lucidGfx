@@ -103,6 +103,7 @@ add_executable(lucid_runtime
     src/gfx.cpp
     src/debugOverlay.cpp
     src/debugUi.cpp
+    src/framePass.cpp
     src/meshPass.cpp
     src/orbitCamera.cpp
     src/stringUtil.cpp

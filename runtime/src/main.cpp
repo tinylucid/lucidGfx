@@ -1,5 +1,6 @@
 #include "runtime/src/arena.h"
 #include "runtime/src/debugUi.h"
+#include "runtime/src/framePass.h"
 #include "runtime/src/gfx.h"
 #include "runtime/src/meshPass.h"
 #include "runtime/src/orbitCamera.h"
@@ -72,27 +73,6 @@ static constexpr const char *PresentModeNames[] =
 };
 static_assert(ARRAY_COUNT(PresentModeNames) == static_cast<u32>(FramePaceMode::Count), "Missing present mode.");
 
-// Consecutive GPU timestamps of a frame. Each one marks the end of the pass it is named after.
-enum class FrameTimestamp : u32
-{
-    Begin = 0u,
-    FirstMeshPass = 1u, // MeshPassTimestampCount in total.
-    Blit = 8u,
-    DebugUi = 9u,
-    Count = 10u
-};
-
-static constexpr u32 FrameTimestampCount = static_cast<u32>(FrameTimestamp::Count);
-static constexpr u32 FramePassCount = FrameTimestampCount - 1u;
-static constexpr const char *FramePassNames[FramePassCount] =
-{
-    "Cull 1", "Draw 1", "Pyramid", "Cull 2", "Draw 2", "Shading", "Transparent", "Blit", "Debug UI"
-};
-
-static_assert(FrameTimestampCount <= GfxTimestampsPerSlot, "Too many timestamps per frame.");
-static_assert((static_cast<u32>(FrameTimestamp::FirstMeshPass) + MeshPassTimestampCount) ==
-              static_cast<u32>(FrameTimestamp::Blit), "The mesh pass writes the timestamps before the blit.");
-
 static constexpr const char *ShaderDirs[] =
 {
     "cooked/shaders/"
@@ -147,8 +127,7 @@ struct FrameStats
     u64 lastFrameStartNs;
     u64 frameIntervalNs;
     u64 cpuWorkNs;
-    u64 gpuFrameNs;
-    u64 passTimesNs[FramePassCount];
+    FramePassTimes gpuTimes;
     MeshPassCounters counters;
     u64 fpsWindowStartNs;
     u64 fpsFrameCount;
@@ -232,7 +211,7 @@ static f32 fitSphere(f32 radius);
 static GfxResult renderFrame(App *pApp, bool *pOutPresented);
 static bool resizeMeshPass(App *pApp, GfxCommandBuffer *pCommands, glm::uvec2 extent);
 static void waitForSubmittedFrames(const App *pApp);
-static void renderMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, const GfxRenderView *pBackbuffer);
+static void renderMeshes(App *pApp, FramePassRecorder *pRecorder, const GfxRenderView *pBackbuffer);
 static void paceFrame(App *pApp, bool wasPresented);
 static void endFrameStats(FrameStats *pStats, bool wasPresented);
 
@@ -563,14 +542,10 @@ static void readGpuStats(App *pApp, u32 slotIndex)
     FrameStats *pStats = &pApp->stats;
     pStats->counters = meshPassReadCounters(&pApp->meshPass, slotIndex);
 
-    u64 timesNs[FrameTimestampCount];
-    if (gfxReadTimestampsNs(pApp->pDevice, slotIndex, FrameTimestampCount, timesNs))
+    FramePassTimes gpuTimes{};
+    if (framePassReadTimes(pApp->pDevice, slotIndex, &gpuTimes))
     {
-        pStats->gpuFrameNs = timesNs[FrameTimestampCount - 1u];
-        for (u32 i = 0u; i < FramePassCount; i += 1u)
-        {
-            pStats->passTimesNs[i] = timesNs[i + 1u] - glm::min(timesNs[i], timesNs[i + 1u]);
-        }
+        pStats->gpuTimes = gpuTimes;
     }
     gfxResetTimestamps(pApp->pDevice, slotIndex);
 }
@@ -632,12 +607,12 @@ static DebugUiStats buildDebugUiStats(const App &app, DebugUiPassTime *pPassTime
     stats.fps = app.stats.fps;
     stats.frameIntervalNs = app.stats.frameIntervalNs;
     stats.cpuWorkNs = app.stats.cpuWorkNs;
-    stats.gpuFrameNs = app.stats.gpuFrameNs;
+    stats.gpuFrameNs = app.stats.gpuTimes.frameNs;
     stats.gpuBudgetNs = TargetFrameNs;
     for (u32 i = 0u; i < FramePassCount; i += 1u)
     {
-        pPassTimes[i].pName = FramePassNames[i];
-        pPassTimes[i].gpuTimeNs = app.stats.passTimesNs[i];
+        pPassTimes[i].pName = framePassGetName(static_cast<FramePass>(i));
+        pPassTimes[i].gpuTimeNs = app.stats.gpuTimes.passNs[i];
     }
     stats.pPassTimes = pPassTimes;
     stats.passCount = FramePassCount;
@@ -806,21 +781,11 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
     }
 
     const u64 cpuWorkStartNs = platformGetTimeNs();
-    gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::Begin));
-
+    FramePassRecorder recorder = framePassBeginFrame(pCommands, slotIndex);
     if (pApp->hasMesh)
     {
-        renderMeshes(pApp, pCommands, slotIndex, frame.pRenderView);
+        renderMeshes(pApp, &recorder, frame.pRenderView);
     }
-    else
-    {
-        // Passes that do not run take no time.
-        for (u32 i = 0u; i < MeshPassTimestampCount; i += 1u)
-        {
-            gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::FirstMeshPass) + i);
-        }
-    }
-    gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::Blit));
 
     GfxColorAttachment colorAttachment{};
     colorAttachment.pRenderView = frame.pRenderView;
@@ -832,6 +797,8 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
     renderingDesc.pColors = &colorAttachment;
     renderingDesc.colorCount = 1u;
 
+    framePassBegin(&recorder, FramePass::DebugUi);
+    gfxBarrier(pCommands, GfxStageBlit, GfxStageRaster);
     gfxBeginRendering(pCommands, &renderingDesc);
     if (!pApp->hasMesh)
     {
@@ -841,11 +808,10 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
 #if defined(LUCID_DEBUG)
     drawDebugOverlay(pApp, pCommands, slotIndex, frame.extent);
 #endif
-    gfxBeginLabel(pCommands, "debugUi");
     debugUiDraw(&pApp->debugUi, pCommands, slotIndex);
-    gfxEndLabel(pCommands);
     gfxEndRendering(pCommands);
-    gfxWriteTimestamp(pCommands, slotIndex, static_cast<u32>(FrameTimestamp::DebugUi));
+    framePassEnd(&recorder);
+    framePassEndFrame(&recorder);
     gfxEndCommands(pCommands);
 
     GfxSubmitDesc submitDesc{};
@@ -884,7 +850,7 @@ static void waitForSubmittedFrames(const App *pApp)
     gfxWaitTimeline(lastFrame);
 }
 
-static void renderMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, const GfxRenderView *pBackbuffer)
+static void renderMeshes(App *pApp, FramePassRecorder *pRecorder, const GfxRenderView *pBackbuffer)
 {
     const OrbitCameraView view = orbitCameraGetView(pApp->camera, pApp->cameraLens);
 
@@ -892,19 +858,16 @@ static void renderMeshes(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, 
     drawDesc.cameraPosition = view.position;
     drawDesc.relativeToClip = view.relativeToClip;
     drawDesc.pInstances = pApp->pMeshInstances;
-    drawDesc.frameSlot = slotIndex;
     drawDesc.shadingMode = pApp->shadingMode;
     drawDesc.lodErrorPixels = pApp->lodErrorPixels;
     drawDesc.debugPyramidMip = pApp->debugPyramidMip;
     drawDesc.isOcclusionEnabled = pApp->isOcclusionEnabled;
     drawDesc.isCullingFrozen = pApp->isCullingFrozen;
-    drawDesc.firstTimestamp = static_cast<u32>(FrameTimestamp::FirstMeshPass);
 
-    const GfxRenderView *pColor = meshPassRender(&pApp->meshPass, pCommands, &drawDesc);
-    gfxBeginLabel(pCommands, "blitToBackbuffer");
-    gfxBlit(pCommands, pColor, pBackbuffer);
-    gfxEndLabel(pCommands);
-    gfxBarrier(pCommands, GfxStageBlit, GfxStageRaster);
+    const GfxRenderView *pColor = meshPassRender(&pApp->meshPass, pRecorder, &drawDesc);
+    framePassBegin(pRecorder, FramePass::Blit);
+    gfxBlit(pRecorder->pCommands, pColor, pBackbuffer);
+    framePassEnd(pRecorder);
 }
 
 static void paceFrame(App *pApp, bool wasPresented)
@@ -1113,7 +1076,7 @@ static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotInd
     metrics.fps = pApp->stats.fps;
     metrics.frameIntervalNs = pApp->stats.frameIntervalNs;
     metrics.cpuWorkNs = pApp->stats.cpuWorkNs;
-    metrics.gpuFrameNs = pApp->stats.gpuFrameNs;
+    metrics.gpuFrameNs = pApp->stats.gpuTimes.frameNs;
     metrics.frameIndex = pApp->submittedFrameCount;
     metrics.visibleClusterCount = pApp->stats.counters.clusterCount;
     metrics.totalClusterCount = pApp->meshPass.totals.clusterCount;

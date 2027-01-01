@@ -80,3 +80,18 @@ void platformSleepUntilNs(u64 targetTimeNs);
 
 void platformLogInfo(const char *pMessage);
 void platformLogError(const char *pMessage);
+
+// Stops debug builds at a programming error. Never for failures that can happen in a correct program.
+#if defined(LUCID_DEBUG)
+    #define ASSERT(condition) \
+        do \
+        { \
+            if (!(condition)) \
+            { \
+                platformLogError("Assertion failed: " #condition); \
+                __builtin_trap(); \
+            } \
+        } while (false)
+#else
+    #define ASSERT(condition) static_cast<void>(0)
+#endif

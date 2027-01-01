@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime/src/arena.h"
+#include "runtime/src/framePass.h"
 #include "runtime/src/gfx.h"
 #include "runtime/src/texturePak.h"
 #include "shared/baseTypes.h"
@@ -18,7 +19,6 @@ constexpr u32 MeshPassMaxInstances = 16384u;
 constexpr u32 MeshPassMaxCullTasks = 65535u; // Largest dispatch that every device supports.
 constexpr u32 MeshPassMaxVisibleClusters = 1u << 20u;
 constexpr u32 MeshPassMaxMaterials = 1024u;
-constexpr u32 MeshPassTimestampCount = 7u; // After every pass listed at MeshPass.
 
 struct MeshPassInstance
 {
@@ -45,13 +45,11 @@ struct MeshPassDrawDesc
     glm::dvec3 cameraPosition;
     glm::mat4 relativeToClip; // From camera-relative world space to reverse-Z clip space.
     const MeshPassInstance *pInstances; // Same meshes, materials and count as in meshPassSetInstances.
-    u32 frameSlot;
     u32 shadingMode; // GpuShadingMode*
     f32 lodErrorPixels; // Largest LOD error to accept on screen; 0 draws the source triangles.
     u32 debugPyramidMip; // Shown by GpuShadingModeDepthPyramid.
     bool isOcclusionEnabled;
     bool isCullingFrozen; // Keeps drawing the clusters of the last frame, wherever the camera goes.
-    u32 firstTimestamp; // MeshPassTimestampCount timestamps of the frame slot are written from here on.
 };
 
 struct MeshPassShaders
@@ -178,8 +176,9 @@ void meshPassDestroy(MeshPass *pPass);
 [[nodiscard]] bool meshPassSetShaders(MeshPass *pPass, const MeshPassShaders *pShaders);
 [[nodiscard]] bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent);
 
-// Records all passes and returns the shaded linear color target, ready to be blitted. Call at most once per frame.
-[[nodiscard]] const GfxRenderView *meshPassRender(MeshPass *pPass, GfxCommandBuffer *pCommands,
+// Records the passes from CullFirst to Transparent and returns the shaded linear color target, ready to be blitted.
+// Call at most once per frame.
+[[nodiscard]] const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorder,
                                                   const MeshPassDrawDesc *pDesc);
 // What the last frame of the slot has drawn. The GPU must have finished that frame.
 [[nodiscard]] MeshPassCounters meshPassReadCounters(const MeshPass *pPass, u32 frameSlot);

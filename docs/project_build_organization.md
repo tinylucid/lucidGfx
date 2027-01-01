@@ -26,7 +26,7 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 ├── shaders/                    # .slang sources & shared .slang headers (tracked in git)
 ├── runtime/                    # Vulkan 1.4 engine (strict cpp_coding_specification, zero STL/kitchen deps)
 │   ├── CMakeLists.txt
-│   └── src/                    # arena*, gfx*, platform*, meshPass*, orbitCamera*, texturePak*, debugUi*, debugOverlay*, stringUtil* modules; io* (Phase 3)
+│   └── src/                    # arena*, gfx*, platform*, framePass*, meshPass*, orbitCamera*, texturePak*, debugUi*, debugOverlay*, stringUtil* modules; io* (Phase 3)
 ├── kitchen/                    # Offline asset manager & modular CLI cookers
 │   ├── CMakeLists.txt
 │   ├── common/                 # Binary blob writer, depfile emitter, xxHash3/BLAKE3
@@ -129,7 +129,7 @@ Press Enter in the terminal to capture a frame. Captures are written to `/tmp`, 
 MESA_VK_TRACE=rgp MESA_VK_TRACE_FRAME=300 build/runtime-release/bin/lucid_runtime
 ```
 
-RADV raises the GPU clocks to their peak while tracing is enabled, so compare captures with each other, not with the frame times of a normal run. Wrap every new pass in `gfxBeginLabel` / `gfxEndLabel`: RGP and RenderDoc group events by these names. Labels are active in all builds.
+RADV raises the GPU clocks to their peak while tracing is enabled, so compare captures with each other, not with the frame times of a normal run. RGP and RenderDoc group events by the pass names of the debug UI, in all builds. `runtime/src/framePass.h` lists all passes in execution order and explains how to add one.
 
 ## 3. Dependency Management
 
