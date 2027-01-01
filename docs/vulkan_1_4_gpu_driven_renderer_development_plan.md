@@ -128,9 +128,27 @@
 
   * Transparent surfaces have a single sample. They test the depth of all samples themselves, so they are smooth where opaque surfaces cover them, but their own edges are not.
 
-  * In a prototype, [visibility TAA with subsample history](https://filmicworlds.com/blog/visibility-taa-and-upsampling-with-subsample-history/) took four times as long as 4x MSAA did there. Ordinary TAA costs only 0.2 ms, but it ghosts and needs motion vectors.
-
   * Nothing in the image accumulates over time, so later techniques, above all shadows, must be free of noise and stable by themselves. The only exception is the ambient occlusion, which has a history of its own.
+
+* \[ \] **Visibility TAA (later, as an alternative to MSAA):** a hybrid of MSAA and TAA after [Visibility TAA and Upsampling with Subsample History](https://filmicworlds.com/blog/visibility-taa-and-upsampling-with-subsample-history/). The visibility buffer keeps its samples, but each pixel shades only one surface. Its other samples take their color from neighbors that have shaded the same surface, now or in the last frame.
+
+  * **Why:** it replaces the pass that shades edges (0.75 ms with 4x MSAA), and its history also calms what MSAA cannot: shimmering highlights, textures and edges of shadows. Ordinary TAA takes only 0.2 ms, but blends whole pixels, so one object ghosts onto another. Here, the samples tell which part of the history belongs to the same surface.
+
+  * **Why not now:** in an early prototype at 4K it took 3.7 ms, when 4x MSAA took 0.9 ms. The author measured 0.9 ms for accumulating and 0.1 to 0.7 ms for resolving at 1080p, and calls that unoptimized, as every thread holds 4x4 pixels of history. Surfaces still ghost onto themselves when light or shadows change.
+
+  1. **Surface IDs:** indices of visible clusters change every frame, so the history needs something stable, such as the instance and the material.
+
+  2. **Reprojection:** from the depth and the last camera, as the ambient occlusion does already. Moving instances also need their last transform.
+
+  3. **Without history first:** shade one surface per pixel. For every 2x2 pixels, store one mask per color of the samples it covers, and resolve each pixel from the colors of its samples. This is the author's [Decoupled Visibility Multisampling](https://filmicworlds.com/blog/decoupled-visibility-multisampling/). Surfaces that no neighbor has shaded need a fallback, such as the list of edge pixels. This may be worth keeping by itself, if it is faster than shading the edges.
+
+  4. **History:** keep the colors and masks of the last frame, and blend only with samples of the same surface. Limit the history to the range of the colors around the pixel, against ghosting of light and shadows. Blend tone mapped colors, and draw transparent surfaces afterwards, as they have no samples.
+
+  5. **Debug UI:** a further `AntiAliasingMode` with the sample count, the weight of the history and its limit, and a view of the rejected history.
+
+  6. **Upsampling (optional):** 8 samples per pixel at 1080p have about as many edges as 2 at 4K, for a quarter of the shading. Only the edges gain from it, so the insides of surfaces would need another upsampler.
+
+  * **Keep it if** it looks better in motion than 4x MSAA on railings, leaves, cables and highlights, without visible ghosting, and the whole frame stays below 6.94 ms. Stop after step 3 if the samples alone already cost more than they save. Until then, MSAA stays the default, and other techniques must be stable without any history in the image.
 
 * \[x\] **Shadows of Local Lights:** one cube shadow map per light, all in one atlas that is rendered in the first frame of a scene and then kept. Cached maps cost nothing per frame besides sampling, and do not flicker.
 
