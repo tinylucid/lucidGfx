@@ -136,6 +136,14 @@ static Surface loadSurface(GpuMeshPassParams *pParams, float2 pixelCenter, uint 
                                               vertices[2].position);
     float3 normal = normalize((vertices[0].normal * barycentrics.x) + (vertices[1].normal * barycentrics.y) +
                               (vertices[2].normal * barycentrics.z));
+    float3 triangleNormal = normalize(cross(vertices[1].position - vertices[0].position,
+                                            vertices[2].position - vertices[0].position));
+    triangleNormal *= (dot(triangleNormal, rayDirection) > 0.0f) ? -1.0f : 1.0f;
+
+    // Decided without the normal map, which can tilt the normal away from the camera on either side. The winding alone
+    // would not do, as the vertex normals of some meshes oppose it.
+    bool isDoubleSided = (instance.flags & GpuInstanceFlagDoubleSided) != 0u;
+    bool isBackSide = dot(normal, triangleNormal) < 0.0f;
 
     // Where the rays of the neighboring pixels hit the plane of the triangle gives exact gradients.
     float2 texCoord = interpolateTexCoord(vertices, rayDirection);
@@ -147,8 +155,8 @@ static Surface loadSurface(GpuMeshPassParams *pParams, float2 pixelCenter, uint 
         float4 texel = sampleTexture(material.normalTextureIndex, texCoord, gradientX, gradientY, float4(0.0f));
         normal = applyNormalMap(vertices, normal, (texel.xyz * 2.0f) - 1.0f);
     }
-    bool isDoubleSided = (instance.flags & GpuInstanceFlagDoubleSided) != 0u;
-    normal = (isDoubleSided && (dot(normal, rayDirection) > 0.0f)) ? -normal : normal;
+    // Flipping the mapped normal turns bumps on the front into dents on the back.
+    normal = (isDoubleSided && isBackSide) ? -normal : normal;
 
     float4 diffuse = material.diffuseAndAlpha *
                      sampleTexture(material.diffuseTextureIndex, texCoord, gradientX, gradientY, float4(1.0f));
@@ -166,9 +174,7 @@ static Surface loadSurface(GpuMeshPassParams *pParams, float2 pixelCenter, uint 
     surface.transmission = material.transmission;
     surface.normal = normal;
     surface.toCamera = -normalize(rayDirection);
-    surface.triangleNormal = normalize(cross(vertices[1].position - vertices[0].position,
-                                             vertices[2].position - vertices[0].position));
-    surface.triangleNormal *= (dot(surface.triangleNormal, rayDirection) > 0.0f) ? -1.0f : 1.0f;
+    surface.triangleNormal = triangleNormal;
     surface.position = (vertices[0].position * barycentrics.x) + (vertices[1].position * barycentrics.y) +
                        (vertices[2].position * barycentrics.z);
     return surface;
@@ -238,6 +244,10 @@ static void addSun(GpuMeshPassParams *pParams, Surface surface, inout ReceivedLi
     }
 
     float visibility = evaluateShadow(querySunShadow(pParams, getShadowReceiver(surface)));
+    if (visibility <= 0.0f)
+    {
+        return;
+    }
     addLight(surface, sunDirection, pParams->sunIlluminance.rgb * visibility, received);
 }
 
@@ -267,6 +277,10 @@ static void addLocalLight(GpuMeshPassParams *pParams, uint lightIndex, Surface s
     if ((pParams->flags & GpuMeshPassFlagShadows) != 0u)
     {
         attenuation *= evaluateShadow(queryLocalShadow(pParams, lightIndex, light, getShadowReceiver(surface)));
+        if (attenuation <= 0.0f)
+        {
+            return;
+        }
     }
     addLight(surface, lightDirection, light.intensityAndSpotScale.rgb * attenuation, received);
 }
@@ -349,7 +363,7 @@ static float3 getLodLevelColor(GpuMeshData mesh, uint meshletIndex)
     return unpackUnorm4x8ToFloat(GpuLodLevelColors[group.lodLevel % GpuLodLevelColorCount]).rgb;
 }
 
-// Color of the debug views and the lit view, ready for display. pOutOpacity only matters to transparent surfaces.
+// Color of the debug views and the lit view, ready for display. The opacity only matters to transparent surfaces.
 static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, uint visibility, out float opacity)
 {
     GpuVisibleCluster cluster = pParams->visibleClustersBda[gpuGetVisibilityCluster(visibility)];
