@@ -172,6 +172,8 @@
 
   * The depth slope for filtering comes from the plane of the shaded triangle, as for local lights.
 
+  * Sunlight fades out on triangles that it hits at less than 6 degrees. At 0.9 degrees, it stretches texels and the bias 64 times, so 5 mm of bias let light leak 34 cm below a ledge, in the shape of saw teeth. Finer maps and wider filters leak as well, and less bias leaves dark spots on sunlit walls.
+
 * \[x\] **Shadow Debugging:** the Shadows tab of the debug UI has the parameters of both techniques, and answers why a surface is or is not in shadow.
   * The shadow probe (`P`) runs the lookup of the shading pass on the surface under the pointer, on the GPU, and reads back the result: the state for the sun and for each lamp in range, the blocker, and the size of a texel on the surface. Click to pin the point, e.g. to watch it while changing a parameter.
   * The lamp inspector lists all lamps and unfolds the cube map of one. The sun inspector shows the atlas with its planes, how far the camera is from the next redraw, and why the last one happened; freezing the map allows looking at its hull from outside. Hovering a texel marks its surface in the scene, and both magnify the texels that the probed point is compared with.

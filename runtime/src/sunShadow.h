@@ -48,6 +48,7 @@ struct SunShadowSettings
     // Only matter while shading, so changing them keeps the map.
     f32 bias = 0.001f; // In world units, on top of the LOD errors.
     u32 kernelSize = 3u; // 1, 3 or 5 texels per axis.
+    f32 fadeAngle = 6.0f; // In degrees. Fades out light that hits surfaces at less, as their shadows leak.
 };
 
 struct SunShadowSceneDesc

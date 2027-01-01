@@ -455,8 +455,8 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     GPU_PTR(u32) edgePixelsBda; // 16 bits each for x and y.
     u32 depthTextureIndex;
     u32 sampleCount; // Of the visibility buffer and the depth.
+    float sunShadowFadeSine; // Sunlight fades out on triangles that it hits at less than this. Above 0.
     u32 pad1;
-    u32 pad2;
 };
 
 // 208 bytes: root params of the ambient occlusion. Images are for writing, textures for reading.

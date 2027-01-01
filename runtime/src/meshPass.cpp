@@ -7,6 +7,7 @@
 #include <glm/gtc/round.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/matrix.hpp>
+#include <glm/trigonometric.hpp>
 
 
 static constexpr GfxFormat VisibilityFormat = GfxFormat::R32Uint;
@@ -30,6 +31,7 @@ static_assert(MeshPassMaxVisibleClusters <= GpuVisibilityMaxClusters, "Cluster i
 static_assert(GpuPyramidMaxMips <= GfxMaxTextureMips, "The depth pyramid needs more mips than textures can have.");
 
 static constexpr f32 UnlimitedOcclusionRadius = 1.0e30f;
+static constexpr f32 MinSunFadeSine = 1.0e-5f; // Keeps the shader from dividing by 0 without a fade.
 
 // Written by the host once per frame. cullingState is the initial state, which the final one replaces for readback.
 struct FrameConstants
@@ -1100,6 +1102,7 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u
     writeLightParams(*pPass, desc, frameHeap, pConstants, &params);
     params.sunShadowBda = sunShadowAddress;
     params.sunShadowBias = pPass->sunShadow.settings.bias;
+    params.sunShadowFadeSine = glm::max(glm::sin(glm::radians(pPass->sunShadow.settings.fadeAngle)), MinSunFadeSine);
     params.sunShadowKernelSize = pPass->sunShadow.settings.kernelSize;
     params.shadowLodErrorTexels = pPass->shadows.settings.lodErrorTexels;
     params.shadowNearPlaneShare = pPass->shadows.settings.nearPlaneShare;

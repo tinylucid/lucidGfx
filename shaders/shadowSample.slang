@@ -53,6 +53,7 @@ static ShadowQuery queryLocalShadow(GpuMeshPassParams *pParams, uint lightIndex,
     float2 texel = getShadowTexel(pParams, face, fromLight);
     query.state = GpuShadowStateFiltered;
     query.face = face;
+    query.fade = 1.0f;
     query.lookup.textureIndex = pParams->shadowTextureIndex;
     query.lookup.kernelSize = pParams->shadowKernelSize;
     query.lookup.atlasWidth = float(pParams->shadowAtlasWidth);

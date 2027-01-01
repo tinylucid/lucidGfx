@@ -14,6 +14,7 @@ struct ShadowQuery
     GpuShadowLookup lookup;
     uint state; // GpuShadowState*
     uint face;
+    float fade; // Part of the light to keep where it arrives.
 };
 
 // Depth to compare each texel with. It follows from the plane of the triangle, so that a surface does not shadow itself
@@ -75,7 +76,7 @@ static float evaluateShadow(ShadowQuery query)
 {
     if (query.state == GpuShadowStateFiltered)
     {
-        return filterShadow(query.lookup);
+        return filterShadow(query.lookup) * query.fade;
     }
     return ((query.state == GpuShadowStateOutsideMap) || (query.state == GpuShadowStateNoMap)) ? 1.0f : 0.0f;
 }

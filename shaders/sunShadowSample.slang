@@ -56,6 +56,10 @@ static ShadowQuery querySunShadow(GpuMeshPassParams *pParams, ShadowReceiver rec
 
     query.state = GpuShadowStateFiltered;
     query.face = faceIndex;
+
+    // Light that only skims a surface stretches texels and the bias along it, by 64 times at 0.9 degrees. Shadows then
+    // leak light in the shape of saw teeth. Little light arrives there, so fading it out hides them.
+    query.fade = smoothstep(0.0f, pParams->sunShadowFadeSine, dot(receiver.normal, pParams->sunDirection.xyz));
     query.lookup.textureIndex = pSunShadow->textureIndex;
     query.lookup.kernelSize = pParams->sunShadowKernelSize;
     query.lookup.atlasWidth = float(pSunShadow->atlasSize);

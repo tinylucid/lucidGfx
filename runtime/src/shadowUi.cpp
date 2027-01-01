@@ -403,6 +403,13 @@ static void buildProbePanel(ShadowUi *pUi, const ShadowUiInput &input, ShadowUiS
         uiBeginRow("Texel Size");
         ImGui::Text("%.1f cm", static_cast<f64>(sun.texelSize) * 100.0);
         ImGui::SetItemTooltip("Of the sun map, measured on this surface");
+
+        const GpuFloat4 &normal = pUi->probe.data.normal;
+        const f32 sine = glm::clamp(glm::dot(glm::vec3(normal.x, normal.y, normal.z), input.sunDirection), 0.0f, 1.0f);
+        const f32 angle = glm::degrees(glm::asin(sine));
+        uiBeginRow("Sun Angle");
+        ImGui::Text("%.1f deg%s", static_cast<f64>(angle), (angle < pSettings->sun.fadeAngle) ? ", faded" : "");
+        ImGui::SetItemTooltip("Between the light and the surface. Small angles stretch texels and leak light.");
     }
     buildProbedLamps(pUi, pSettings);
     uiEndPanel();
@@ -505,6 +512,10 @@ static void buildSunParameters(ShadowUiSettings *pSettings)
         pSun->bias = biasMillimeters / 1000.0f;
         hasChanged = true;
     }
+    hasChanged = uiSlider("Fade Angle", "Fades out sunlight that only skims a surface, where shadows leak light\n"
+                                        "in the shape of saw teeth. Higher hides more of them, but darkens walls\n"
+                                        "along the sun. The probe shows the angle of a surface.", "%.1f deg", 0.0f,
+                          30.0f, &pSun->fadeAngle) || hasChanged;
     pSettings->haveMapSettingsChanged = pSettings->haveMapSettingsChanged || hasChanged;
 }
 
