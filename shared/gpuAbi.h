@@ -38,7 +38,13 @@ GPU_CONSTEXPR u32 GpuShadingModeMaterialId = 5u;
 GPU_CONSTEXPR u32 GpuShadingModeDepthPyramid = 6u;
 GPU_CONSTEXPR u32 GpuShadingModeBaseColor = 7u;
 GPU_CONSTEXPR u32 GpuShadingModeLightCount = 8u;
-GPU_CONSTEXPR u32 GpuShadingModeCount = 9u;
+GPU_CONSTEXPR u32 GpuShadingModeSunShadow = 9u; // The shadow views start here.
+GPU_CONSTEXPR u32 GpuShadingModeSunPlane = 10u;
+GPU_CONSTEXPR u32 GpuShadingModeSunTexelSize = 11u;
+GPU_CONSTEXPR u32 GpuShadingModeLampShadow = 12u;
+GPU_CONSTEXPR u32 GpuShadingModeLampTexelSize = 13u;
+GPU_CONSTEXPR u32 GpuShadingModeCount = 14u;
+GPU_CONSTEXPR u32 GpuFirstShadowShadingMode = GpuShadingModeSunShadow;
 
 GPU_CONSTEXPR u32 GpuInvalidTexture = 0xFFFFFFFFu;
 
@@ -68,13 +74,37 @@ GPU_CONSTEXPR u32 GpuMeshPassFlagShadows = 1u << 2u;
 // Every local light has a cube of shadow maps, in one atlas. Each face sees slightly more than its part of the cube, so
 // that filtering never needs texels of another face.
 GPU_CONSTEXPR u32 GpuShadowFaceCount = 6u;
-GPU_CONSTEXPR u32 GpuShadowBorderTexels = 2u;
-GPU_CONSTEXPR float GpuShadowRangePerNearPlane = 64.0f;
-GPU_CONSTEXPR float GpuShadowLodErrorTexels = 0.1f; // Finer than on screen, as shadow maps are rendered only once.
+GPU_CONSTEXPR u32 GpuShadowBorderTexels = 3u; // Enough for GpuShadowMaxKernelSize.
+GPU_CONSTEXPR u32 GpuShadowMaxKernelSize = 5u;
 GPU_CONSTEXPR u32 GpuShadowInstanceBits = 29u;
 
 // The sun shadow map lies on the sides and the near plane of the view frustum.
 GPU_CONSTEXPR u32 GpuSunShadowMaxFaces = 5u;
+GPU_CONSTEXPR u32 GpuSunShadowPlaneBits = 4u;
+
+// Why a point receives the light it does.
+GPU_CONSTEXPR u32 GpuShadowStateFiltered = 0u;   // By comparing it with the shadow map.
+GPU_CONSTEXPR u32 GpuShadowStateFacesAway = 1u;  // The triangle faces away from the light.
+GPU_CONSTEXPR u32 GpuShadowStateOutOfRange = 2u; // The light does not reach that far.
+GPU_CONSTEXPR u32 GpuShadowStateOutsideMap = 3u; // Lit, as the map does not cover the point.
+GPU_CONSTEXPR u32 GpuShadowStateNoMap = 4u;      // Lit, as shadows are off.
+GPU_CONSTEXPR u32 GpuShadowStateCount = 5u;
+
+GPU_CONSTEXPR u32 GpuShadowProbeMaxLamps = 32u;
+GPU_CONSTEXPR u32 GpuShadowProbeGroupSize = 8u;
+GPU_CONSTEXPR u32 GpuShadowProbeRangeSize = 256u; // Samples per axis to find the range of heights in the sun map.
+
+// GpuShadowProbeParams::flags bits.
+GPU_CONSTEXPR u32 GpuShadowProbeFlagPixel = 1u << 0u;    // Probes the surface behind a pixel.
+GPU_CONSTEXPR u32 GpuShadowProbeFlagReceiver = 1u << 1u; // Probes the given point.
+GPU_CONSTEXPR u32 GpuShadowProbeFlagMapTexel = 1u << 2u;
+GPU_CONSTEXPR u32 GpuShadowProbeFlagSunRange = 1u << 3u;
+
+// GpuDebugUiMapView::mode.
+GPU_CONSTEXPR u32 GpuMapViewNone = 0u;         // Draws a texture of the UI.
+GPU_CONSTEXPR u32 GpuMapViewLampDistance = 1u; // From the light to what it reaches first.
+GPU_CONSTEXPR u32 GpuMapViewSunHeight = 2u;    // Towards the sun.
+GPU_CONSTEXPR u32 GpuMapViewCompare = 3u;      // Which texels shadow a point, exactly as the filter decides.
 
 GPU_CONSTEXPR u32 GpuCullPhaseCount = 2u;
 
@@ -149,6 +179,23 @@ struct GPU_ALIGN(16) GpuLodGroup
     u32 firstMeshlet;
     u32 meshletCount;
 };
+
+// Linear colors of the shadow views, packed 0xAABBGGRR, shared with the legends of the debug UI.
+GPU_CONSTEXPR u32 GpuSunPlaneColors[GpuSunShadowMaxFaces] = // Right, left, bottom, top, near.
+{
+    0xFF2A4CE0u, 0xFF30B8E8u, 0xFFD08A28u, 0xFF58C040u, 0xFFC850B8u
+};
+GPU_CONSTEXPR u32 GpuShadowStateColors[GpuShadowStateCount] =
+{
+    0xFFFFFFFFu, 0xFF50200Cu, 0xFF060606u, 0xFF8020D0u, 0xFF909090u
+};
+GPU_CONSTEXPR u32 GpuHeatColorCount = 5u;
+GPU_CONSTEXPR u32 GpuHeatColors[GpuHeatColorCount] = // Of the texel size views, from fine to coarse.
+{
+    0xFF802010u, 0xFF909010u, 0xFF20B020u, 0xFF10B0E0u, 0xFF1010C0u
+};
+GPU_CONSTEXPR float GpuTexelSizeHeatStart = -2.0f; // log2 of the screen pixels per shadow texel, at the first color.
+GPU_CONSTEXPR float GpuTexelSizeHeatEnd = 3.0f;    // At the last color.
 
 inline u32 gpuPackMeshletCounts(u32 vertexCount, u32 triangleCount)
 {
@@ -344,7 +391,7 @@ struct GPU_ALIGN(16) GpuDepthPyramidParams
     GPU_PTR(u32) finishedGroupCountBda;
 };
 
-// 512 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
+// 544 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
 struct GPU_ALIGN(16) GpuMeshPassParams
 {
     GPU_PTR(GpuInstanceData) instancesBda;
@@ -384,6 +431,35 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     GPU_PTR(GpuSunShadowParams) sunShadowBda; // 0 without sun shadows.
     GpuFloat4 sunDirection;   // Unit vector towards the sun.
     GpuFloat4 sunIlluminance; // Linear color in lux. w = luminance of the color, to light the sky with.
+    float shadowLodErrorTexels; // Largest LOD error to accept in shadow maps of local lights.
+    float shadowNearPlaneShare; // Near plane distance, as a part of the range of the light.
+    float shadowBias; // In world units.
+    u32 shadowKernelSize; // Texels per axis to average: 1, 3 or 5.
+    float sunShadowBias;
+    u32 sunShadowKernelSize;
+    u32 inspectedLight; // Shown by the shadow views of local lights.
+    u32 pad1;
+};
+
+// 64 bytes: a point on a tile of a shadow atlas with reversed depth. Texels are relative to the first one of the tile.
+struct GPU_ALIGN(16) GpuShadowLookup
+{
+    u32 textureIndex;
+    u32 kernelSize;
+    float atlasWidth;
+    float atlasHeight;
+    float tileX;
+    float tileY;
+    float texelX;
+    float texelY;
+    float planeDepth; // Depth of the plane of the triangle at texel 0, and its change per texel.
+    float planeSlopeX;
+    float planeSlopeY;
+    float pointDepth;
+    float depthBias;
+    u32 pad0;
+    u32 pad1;
+    u32 pad2;
 };
 
 // 8 bytes: a cluster to draw into one face of a shadow map.
@@ -414,7 +490,7 @@ struct GPU_ALIGN(16) GpuSunShadowFace
     GpuFloat4 tile;           // First texel in xy and size in zw.
 };
 
-// 832 bytes: root params of culling, drawing and sampling the sun shadow map.
+// 848 bytes: root params of culling, drawing and sampling the sun shadow map.
 struct GPU_ALIGN(16) GpuSunShadowParams
 {
     GpuSunShadowFace faces[GpuSunShadowMaxFaces];
@@ -423,7 +499,11 @@ struct GPU_ALIGN(16) GpuSunShadowParams
     u32 faceCount;
     u32 atlasSize;
     u32 textureIndex;
+    u32 packedPlanes; // Which plane of the hull each face is, in GpuSunShadowPlaneBits.
+    float metersPerDepth; // Depth * w * this is the height above the far end of the scene, towards the sun.
     u32 pad0;
+    u32 pad1;
+    u32 pad2;
 };
 
 // 16 bytes: root params of drawing one bin. Culling handles all bins and gets those of the first one.
@@ -431,6 +511,54 @@ struct GPU_ALIGN(16) GpuSunShadowDrawParams
 {
     GPU_PTR(GpuSunShadowParams) sunShadowBda;
     GPU_PTR(GpuClusterDrawArgs) drawArgsBda; // One for each bin from here on.
+};
+
+// 96 bytes: what a shadow map says about a point.
+struct GPU_ALIGN(16) GpuShadowProbeSample
+{
+    GpuShadowLookup lookup; // Only if the state is GpuShadowStateFiltered, like all below.
+    u32 state; // GpuShadowState*
+    u32 lightIndex; // Local lights only.
+    u32 face;
+    float visibility; // For every state.
+    float mapDepth; // At the texel of the point.
+    float texelSize; // On the surface, in world units.
+    u32 pad0;
+    u32 pad1;
+};
+
+// 3232 bytes: result of a shadow probe.
+struct GPU_ALIGN(16) GpuShadowProbeResult
+{
+    u32 minHeight; // Float bits. Range of heights in the sun map; empty if the maximum is 0.
+    u32 maxHeight;
+    u32 hasSurface;
+    u32 lampCount; // Lights whose range contains the point. Only the first GpuShadowProbeMaxLamps are listed.
+    u32 instanceId; // Only when probing a pixel, like materialId.
+    u32 materialId;
+    float mapDepth; // Of the map texel that was asked for.
+    u32 pad0;
+    GpuFloat4 position; // Camera-relative.
+    GpuFloat4 normal;
+    GpuShadowProbeSample sun;
+    GpuShadowProbeSample lamps[GpuShadowProbeMaxLamps];
+};
+
+// 80 bytes: root params of a shadow probe.
+struct GPU_ALIGN(16) GpuShadowProbeParams
+{
+    GPU_PTR(GpuMeshPassParams) meshPassBda;
+    GPU_PTR(GpuShadowProbeResult) resultBda;
+    GpuFloat4 receiverPosition; // Camera-relative.
+    GpuFloat4 receiverNormal;
+    u32 pixelX;
+    u32 pixelY;
+    u32 flags;
+    u32 mapTextureIndex;
+    u32 mapTexelX;
+    u32 mapTexelY;
+    u32 pad0;
+    u32 pad1;
 };
 
 // 32 bytes: single GPU-driven debug text glyph or solid rectangle (glyphIndex == 0xFFFFFFFF).
@@ -467,7 +595,23 @@ struct GpuDebugUiVertex
     u32 colorRgba;
 };
 
-// 48 bytes: root params of one debug UI draw.
+// 128 bytes: how to show a part of a shadow map in the debug UI.
+struct GPU_ALIGN(16) GpuDebugUiMapView
+{
+    u32 mode; // GpuMapView*
+    float rangeStart; // In world units.
+    float rangeEnd;
+    float metersPerDepth; // See GpuSunShadowParams.
+    float faceSize; // Local lights: texels of a face, the part of it without the border, and the near plane distance.
+    float faceScale;
+    float nearPlaneDistance;
+    u32 pad0;
+    GpuFloat4 tile; // Sun: first texel in xy and size in zw.
+    GpuFloat4 inverseW; // Sun: dot product with (x, y, 0, 1) in normalized device coordinates is 1 / w.
+    GpuShadowLookup lookup; // Only textureIndex and the atlas size matter to modes other than GpuMapViewCompare.
+};
+
+// 176 bytes: root params of one debug UI draw.
 struct GPU_ALIGN(16) GpuDebugUiParams
 {
     GPU_PTR(GpuDebugUiVertex) verticesBda;
@@ -479,6 +623,7 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     float screenHeight;
     u32 pad0;
     u32 pad1;
+    GpuDebugUiMapView mapView;
 };
 
 #if !defined(__SLANG__)
@@ -496,11 +641,11 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuCullingState) == 224u, "GpuCullingState must be 224 bytes.");
     static_assert(sizeof(GpuOcclusionView) == 64u, "GpuOcclusionView must be 64 bytes.");
     static_assert(sizeof(GpuDepthPyramidParams) == 48u, "GpuDepthPyramidParams must be 48 bytes.");
-    static_assert(sizeof(GpuMeshPassParams) == 512u, "GpuMeshPassParams must be 512 bytes.");
+    static_assert(sizeof(GpuMeshPassParams) == 544u, "GpuMeshPassParams must be 544 bytes.");
     static_assert(sizeof(GpuShadowCluster) == 8u, "GpuShadowCluster must be 8 bytes.");
     static_assert(sizeof(GpuShadowPassParams) == 32u, "GpuShadowPassParams must be 32 bytes.");
     static_assert(sizeof(GpuSunShadowFace) == 160u, "GpuSunShadowFace must be 160 bytes.");
-    static_assert(sizeof(GpuSunShadowParams) == 832u, "GpuSunShadowParams must be 832 bytes.");
+    static_assert(sizeof(GpuSunShadowParams) == 848u, "GpuSunShadowParams must be 848 bytes.");
     static_assert(sizeof(GpuSunShadowDrawParams) == 16u, "GpuSunShadowDrawParams must be 16 bytes.");
     static_assert(sizeof(GpuMaterial) == 80u, "GpuMaterial must be 80 bytes.");
     static_assert(sizeof(GpuLight) == 48u, "GpuLight must be 48 bytes.");
@@ -508,5 +653,10 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuDebugTextGlyph) == 32u, "GpuDebugTextGlyph must be 32 bytes.");
     static_assert(sizeof(GpuDebugTextParams) == 32u, "GpuDebugTextParams must be 32 bytes.");
     static_assert(sizeof(GpuDebugUiVertex) == 20u, "GpuDebugUiVertex must be 20 bytes.");
-    static_assert(sizeof(GpuDebugUiParams) == 48u, "GpuDebugUiParams must be 48 bytes.");
+    static_assert(sizeof(GpuShadowLookup) == 64u, "GpuShadowLookup must be 64 bytes.");
+    static_assert(sizeof(GpuShadowProbeSample) == 96u, "GpuShadowProbeSample must be 96 bytes.");
+    static_assert(sizeof(GpuShadowProbeResult) == 3232u, "GpuShadowProbeResult must be 3232 bytes.");
+    static_assert(sizeof(GpuShadowProbeParams) == 80u, "GpuShadowProbeParams must be 80 bytes.");
+    static_assert(sizeof(GpuDebugUiMapView) == 128u, "GpuDebugUiMapView must be 128 bytes.");
+    static_assert(sizeof(GpuDebugUiParams) == 176u, "GpuDebugUiParams must be 176 bytes.");
 #endif

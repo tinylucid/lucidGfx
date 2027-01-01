@@ -1,5 +1,6 @@
 #include "runtime/src/debugUi.h"
 #include "runtime/src/platform.h"
+#include "runtime/src/uiWidgets.h"
 #include "shared/gpuAbi.h"
 
 #include <glm/common.hpp>
@@ -24,7 +25,6 @@ static constexpr f32 MinSidebarWidth = 240.0f;
 static constexpr f32 MaxSidebarWidth = 640.0f;
 static constexpr f32 MaxSidebarShare = 0.5f; // Of the screen width.
 static constexpr f32 SidebarHandleWidth = 6.0f;
-static constexpr f32 LabelShare = 0.35f; // Part of a row that the label takes.
 static constexpr f32 FrameGraphHeight = 40.0f; // Without the line of text above the curve.
 static constexpr f32 PassGraphHeight = 22.0f;
 static constexpr f32 ScaleReferenceHeight = 1080.0f;
@@ -36,26 +36,16 @@ static constexpr f32 MaxExposureStops = 4.0f;
 static constexpr f64 NanosPerMilli = 1000000.0;
 
 static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triangle ID", "Normal", "LOD Level",
-                                                      "Material ID", "Depth Pyramid", "Base Color", "Light Count" };
+                                                    "Material ID", "Depth Pyramid", "Base Color", "Light Count",
+                                                    "Sun: Shadow", "Sun: Planes", "Sun: Texel Size", "Lamp: Shadow",
+                                                    "Lamp: Texel Size" };
 static_assert(ARRAY_COUNT(ShadingModeNames) == GpuShadingModeCount, "Every shading mode needs a name.");
 
+static_assert(DebugUiMaxTextures < ShadowUiFirstMapViewId, "Texture ids must not overlap.");
 static_assert(sizeof(ImDrawVert) == sizeof(GpuDebugUiVertex), "GpuDebugUiVertex must match ImDrawVert.");
 static_assert(offsetof(ImDrawVert, uv) == offsetof(GpuDebugUiVertex, texCoordU), "ImDrawVert layout mismatch.");
 static_assert(offsetof(ImDrawVert, col) == offsetof(GpuDebugUiVertex, colorRgba), "ImDrawVert layout mismatch.");
 static_assert(sizeof(ImDrawIdx) == sizeof(u32), "The shader reads 32-bit indices.");
-
-// Modeled on Blender's dark theme, with darker backgrounds and more contrast between them.
-static constexpr u32 WindowColor = IM_COL32(0x1E, 0x1E, 0x1E, 0xFF);
-static constexpr u32 PanelColor = IM_COL32(0x2F, 0x2F, 0x2F, 0xFF);
-static constexpr u32 TrackColor = IM_COL32(0x15, 0x15, 0x15, 0xFF);
-static constexpr u32 FieldColor = IM_COL32(0x50, 0x50, 0x50, 0xFF);
-static constexpr u32 FieldHoveredColor = IM_COL32(0x60, 0x60, 0x60, 0xFF);
-static constexpr u32 AccentColor = IM_COL32(0x47, 0x78, 0xC4, 0xFF);
-static constexpr u32 AccentHoveredColor = IM_COL32(0x57, 0x8A, 0xD8, 0xFF);
-static constexpr u32 BudgetLineColor = IM_COL32(0xB0, 0x45, 0x40, 0xFF);
-static constexpr u32 GraphLineColor = IM_COL32(0x7F, 0xA9, 0xE6, 0xFF);
-static constexpr u32 TextColor = IM_COL32(0xF0, 0xF0, 0xF0, 0xFF);
-static constexpr u32 DimTextColor = IM_COL32(0xAA, 0xAA, 0xAA, 0xFF);
 
 struct ThemeColor
 {
@@ -65,36 +55,44 @@ struct ThemeColor
 
 static constexpr ThemeColor ThemeColors[] =
 {
-    { ImGuiCol_Text, TextColor },
-    { ImGuiCol_TextDisabled, DimTextColor },
-    { ImGuiCol_WindowBg, WindowColor },
-    { ImGuiCol_ChildBg, PanelColor },
+    { ImGuiCol_Text, UiTextColor },
+    { ImGuiCol_TextDisabled, UiDimTextColor },
+    { ImGuiCol_WindowBg, UiWindowColor },
+    { ImGuiCol_ChildBg, UiPanelColor },
     { ImGuiCol_PopupBg, IM_COL32(0x12, 0x12, 0x12, 0xFF) },
     { ImGuiCol_Border, IM_COL32(0x0A, 0x0A, 0x0A, 0xFF) },
-    { ImGuiCol_FrameBg, FieldColor },
-    { ImGuiCol_FrameBgHovered, FieldHoveredColor },
-    { ImGuiCol_FrameBgActive, FieldHoveredColor },
+    { ImGuiCol_TitleBg, IM_COL32(0x12, 0x12, 0x12, 0xFF) },
+    { ImGuiCol_TitleBgActive, IM_COL32(0x12, 0x12, 0x12, 0xFF) },
+    { ImGuiCol_TitleBgCollapsed, IM_COL32(0x12, 0x12, 0x12, 0xFF) },
+    { ImGuiCol_ResizeGrip, UiFieldColor },
+    { ImGuiCol_ResizeGripHovered, UiAccentHoveredColor },
+    { ImGuiCol_ResizeGripActive, UiAccentColor },
+    { ImGuiCol_TableHeaderBg, UiPanelColor },
+    { ImGuiCol_TableRowBgAlt, IM_COL32(0xFF, 0xFF, 0xFF, 0x08) },
+    { ImGuiCol_FrameBg, UiFieldColor },
+    { ImGuiCol_FrameBgHovered, UiFieldHoveredColor },
+    { ImGuiCol_FrameBgActive, UiFieldHoveredColor },
     { ImGuiCol_CheckMark, IM_COL32(0xFF, 0xFF, 0xFF, 0xFF) },
-    { ImGuiCol_CheckboxSelectedBg, AccentColor },
-    { ImGuiCol_SliderGrab, AccentColor },
-    { ImGuiCol_SliderGrabActive, AccentHoveredColor },
-    { ImGuiCol_Button, FieldColor },
-    { ImGuiCol_ButtonHovered, FieldHoveredColor },
-    { ImGuiCol_ButtonActive, AccentColor },
-    { ImGuiCol_Header, AccentColor },
-    { ImGuiCol_HeaderHovered, AccentHoveredColor },
-    { ImGuiCol_HeaderActive, AccentColor },
-    { ImGuiCol_Tab, WindowColor },
-    { ImGuiCol_TabHovered, FieldHoveredColor },
-    { ImGuiCol_TabSelected, PanelColor },
-    { ImGuiCol_TabSelectedOverline, AccentColor },
-    { ImGuiCol_TabDimmed, WindowColor },
-    { ImGuiCol_TabDimmedSelected, PanelColor },
-    { ImGuiCol_TabDimmedSelectedOverline, AccentColor },
+    { ImGuiCol_CheckboxSelectedBg, UiAccentColor },
+    { ImGuiCol_SliderGrab, UiAccentColor },
+    { ImGuiCol_SliderGrabActive, UiAccentHoveredColor },
+    { ImGuiCol_Button, UiFieldColor },
+    { ImGuiCol_ButtonHovered, UiFieldHoveredColor },
+    { ImGuiCol_ButtonActive, UiAccentColor },
+    { ImGuiCol_Header, UiAccentColor },
+    { ImGuiCol_HeaderHovered, UiAccentHoveredColor },
+    { ImGuiCol_HeaderActive, UiAccentColor },
+    { ImGuiCol_Tab, UiWindowColor },
+    { ImGuiCol_TabHovered, UiFieldHoveredColor },
+    { ImGuiCol_TabSelected, UiPanelColor },
+    { ImGuiCol_TabSelectedOverline, UiAccentColor },
+    { ImGuiCol_TabDimmed, UiWindowColor },
+    { ImGuiCol_TabDimmedSelected, UiPanelColor },
+    { ImGuiCol_TabDimmedSelectedOverline, UiAccentColor },
     { ImGuiCol_ScrollbarBg, IM_COL32(0x00, 0x00, 0x00, 0x00) },
-    { ImGuiCol_ScrollbarGrab, FieldColor },
-    { ImGuiCol_ScrollbarGrabHovered, FieldHoveredColor },
-    { ImGuiCol_ScrollbarGrabActive, FieldHoveredColor }
+    { ImGuiCol_ScrollbarGrab, UiFieldColor },
+    { ImGuiCol_ScrollbarGrabHovered, UiFieldHoveredColor },
+    { ImGuiCol_ScrollbarGrabActive, UiFieldHoveredColor }
 };
 
 struct DebugUiFreeBlock
@@ -112,7 +110,7 @@ struct FrameGeometry
 struct SidebarTab
 {
     const char *pName;
-    void (*pBuild)(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings);
+    void (*pBuild)(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
 };
 
 static GfxPso *createUiPso(GfxDevice *pDevice, const GfxShaderStage &vertexShader,
@@ -123,9 +121,10 @@ static void addFonts();
 static void applyScale(DebugUi *pUi, glm::uvec2 screenExtent);
 static void applyTheme(ImGuiStyle *pStyle);
 static void resizeSidebar(DebugUi *pUi, glm::vec2 screenExtent);
-static void buildTabs(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings);
-static void buildRendererTab(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings);
-static void buildProfilerTab(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildTabs(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildRendererTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildProfilerTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildShadowsTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
 static void buildSummary(const DebugUi &ui, const DebugUiStats &stats);
 static void buildSummaryCell(const char *pLabel, const char *pValue);
 static void recordHistory(const DebugUiStats &stats, DebugUiHistory *pHistory);
@@ -139,15 +138,6 @@ static void buildLighting(const DebugUiStats &stats, DebugUiSettings *pSettings)
 static void buildLodErrorSlider(f32 *pErrorPixels);
 static void buildLodLegend(u32 lodLevelCount);
 static void buildView(const DebugUiStats &stats, DebugUiSettings *pSettings);
-static bool beginPanel(const char *pTitle);
-static void endPanel();
-static void beginRow(const char *pLabel);
-static void buildCombo(const char *pLabel, const char *pTooltip, const char *const *ppNames, u32 nameCount,
-                       u32 *pIndex);
-static void drawBar(ImVec2 min, ImVec2 max, f32 fraction, u32 trackColor, u32 fillColor);
-static void drawBarText(ImVec2 min, ImVec2 max, const char *pLeftText, const char *pRightText);
-static void formatMillis(char *pOutText, usize capacity, f64 timeMs);
-static void formatCount(char *pOutText, usize capacity, u64 count);
 static void updateTexture(DebugUi *pUi, ImTextureData *pTextureData);
 static void createTexture(DebugUi *pUi, ImTextureData *pTextureData);
 static void copyTexels(const ImTextureData &textureData, const ImTextureRect &rect, DebugUiTexture *pTexture);
@@ -158,9 +148,11 @@ static FrameGeometry *asFrameGeometry(u8 *pBytes);
 static DebugUiFreeBlock *asFreeBlock(u8 *pBytes);
 static u32 *asUint(u8 *pBytes);
 
+static constexpr const char *ShadowsTabName = "Shadows";
 static constexpr SidebarTab SidebarTabs[] =
 {
     { "Renderer", buildRendererTab },
+    { ShadowsTabName, buildShadowsTab },
     { "Profiler", buildProfilerTab }
 };
 
@@ -434,6 +426,12 @@ void debugUiBuild(DebugUi *pUi, const DebugUiStats *pStats, DebugUiSettings *pSe
         return;
     }
 
+    const ShadowUiInput *pShadows = pStats->pShadows;
+    if (pShadows != nullptr)
+    {
+        shadowUiBeginFrame(&pUi->shadows, *pShadows, &pSettings->shadows);
+    }
+
     const glm::vec2 screenExtent = glm::vec2(pStats->screenExtent);
     const f32 width = glm::round(glm::min(pUi->sidebarWidth * pUi->scale, screenExtent.x * MaxSidebarShare));
     ImGui::SetNextWindowPos(ImVec2(screenExtent.x - width, 0.0f));
@@ -449,9 +447,13 @@ void debugUiBuild(DebugUi *pUi, const DebugUiStats *pStats, DebugUiSettings *pSe
     {
         resizeSidebar(pUi, screenExtent);
         buildSummary(*pUi, *pStats);
-        buildTabs(*pUi, *pStats, pSettings);
+        buildTabs(pUi, *pStats, pSettings);
     }
     ImGui::End();
+    if (pShadows != nullptr)
+    {
+        shadowUiEndFrame(&pUi->shadows, *pShadows, &pSettings->shadows, &pSettings->shadingMode);
+    }
     ImGui::Render();
 }
 
@@ -473,12 +475,12 @@ static void resizeSidebar(DebugUi *pUi, glm::vec2 screenExtent)
     }
 
     const f32 lineWidth = isHighlighted ? (2.0f * pUi->scale) : pUi->scale;
-    const u32 lineColor = isHighlighted ? AccentColor : ImGui::GetColorU32(ImGuiCol_Border);
+    const u32 lineColor = isHighlighted ? UiAccentColor : ImGui::GetColorU32(ImGuiCol_Border);
     const ImVec2 windowMin = ImGui::GetWindowPos();
     ImGui::GetWindowDrawList()->AddRectFilled(windowMin, ImVec2(windowMin.x + lineWidth, screenExtent.y), lineColor);
 }
 
-static void buildTabs(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings)
+static void buildTabs(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings)
 {
     if (!ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_DrawSelectedOverline))
     {
@@ -487,23 +489,25 @@ static void buildTabs(const DebugUi &ui, const DebugUiStats &stats, DebugUiSetti
 
     for (u32 i = 0u; i < ARRAY_COUNT(SidebarTabs); i += 1u)
     {
-        if (!ImGui::BeginTabItem(SidebarTabs[i].pName))
+        const bool isRequested = pUi->shadows.isTabRequested && (SidebarTabs[i].pName == ShadowsTabName);
+        if (!ImGui::BeginTabItem(SidebarTabs[i].pName, nullptr, isRequested ? ImGuiTabItemFlags_SetSelected : 0))
         {
             continue;
         }
 
         // Only the content scrolls, so the summary and the tabs stay in place.
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, WindowColor);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, UiWindowColor);
         ImGui::BeginChild("content");
         ImGui::PopStyleColor();
-        SidebarTabs[i].pBuild(ui, stats, pSettings);
+        SidebarTabs[i].pBuild(pUi, stats, pSettings);
         ImGui::EndChild();
         ImGui::EndTabItem();
     }
     ImGui::EndTabBar();
+    pUi->shadows.isTabRequested = false;
 }
 
-static void buildRendererTab(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings)
+static void buildRendererTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings)
 {
     buildGeometry(stats, pSettings);
     buildCulling(stats, pSettings);
@@ -511,15 +515,25 @@ static void buildRendererTab(const DebugUi &ui, const DebugUiStats &stats, Debug
     buildView(stats, pSettings);
 }
 
-static void buildProfilerTab(const DebugUi &ui, const DebugUiStats &stats, DebugUiSettings *pSettings)
+static void buildProfilerTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings)
 {
-    buildFrameGraphs(ui, stats);
-    buildPassGraphs(ui, stats);
+    buildFrameGraphs(*pUi, stats);
+    buildPassGraphs(*pUi, stats);
+}
+
+static void buildShadowsTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings)
+{
+    if (stats.pShadows == nullptr)
+    {
+        ImGui::TextDisabled("Only scenes from a .pak have shadows.");
+        return;
+    }
+    shadowUiBuildTab(&pUi->shadows, *stats.pShadows, &pSettings->shadows, &pSettings->shadingMode);
 }
 
 static void buildSummary(const DebugUi &ui, const DebugUiStats &stats)
 {
-    ImGui::PushStyleColor(ImGuiCol_Text, DimTextColor);
+    ImGui::PushStyleColor(ImGuiCol_Text, UiDimTextColor);
     ImGui::TextUnformatted(stats.pGpuName);
     ImGui::PopStyleColor();
 
@@ -528,9 +542,9 @@ static void buildSummary(const DebugUi &ui, const DebugUiStats &stats)
     {
         ImFormatString(value, sizeof(value), "%llu", static_cast<unsigned long long>(stats.fps));
         buildSummaryCell("FPS", value);
-        formatMillis(value, sizeof(value), averageOf(ui.history, ui.history.gpuMs));
+        uiFormatMillis(value, sizeof(value), averageOf(ui.history, ui.history.gpuMs));
         buildSummaryCell("GPU", value);
-        formatMillis(value, sizeof(value), averageOf(ui.history, ui.history.cpuMs));
+        uiFormatMillis(value, sizeof(value), averageOf(ui.history, ui.history.cpuMs));
         buildSummaryCell("CPU", value);
         ImGui::EndTable();
     }
@@ -539,7 +553,7 @@ static void buildSummary(const DebugUi &ui, const DebugUiStats &stats)
 static void buildSummaryCell(const char *pLabel, const char *pValue)
 {
     ImGui::TableNextColumn();
-    ImGui::PushStyleColor(ImGuiCol_Text, DimTextColor);
+    ImGui::PushStyleColor(ImGuiCol_Text, UiDimTextColor);
     ImGui::TextUnformatted(pLabel);
     ImGui::PopStyleColor();
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
@@ -572,7 +586,7 @@ static f64 averageOf(const DebugUiHistory &history, const f32 *pTimesMs)
 
 static void buildFrameGraphs(const DebugUi &ui, const DebugUiStats &stats)
 {
-    if (beginPanel("Frame"))
+    if (uiBeginPanel("Frame"))
     {
         const f32 budgetMs = static_cast<f32>(toMillis(stats.gpuBudgetNs));
         buildGraph(ui, "Frame Time", ui.history.frameMs, FrameGraphHeight, budgetMs);
@@ -581,22 +595,22 @@ static void buildFrameGraphs(const DebugUi &ui, const DebugUiStats &stats)
         buildGraph(ui, "CPU", ui.history.cpuMs, FrameGraphHeight, 0.0f);
 
         const f64 budgetShare = averageOf(ui.history, ui.history.gpuMs) / toMillis(stats.gpuBudgetNs);
-        beginRow("GPU Budget");
+        uiBeginRow("GPU Budget");
         ImGui::Text("%.0f%% of %.2f ms", budgetShare * 100.0, toMillis(stats.gpuBudgetNs));
     }
-    endPanel();
+    uiEndPanel();
 }
 
 static void buildPassGraphs(const DebugUi &ui, const DebugUiStats &stats)
 {
-    if (beginPanel("GPU Passes"))
+    if (uiBeginPanel("GPU Passes"))
     {
         for (u32 i = 0u; i < glm::min(stats.passCount, DebugUiMaxPasses); i += 1u)
         {
             buildGraph(ui, stats.pPassTimes[i].pName, ui.history.passMs[i], PassGraphHeight, 0.0f);
         }
     }
-    endPanel();
+    uiEndPanel();
 }
 
 // Draws the history from the oldest frame on the left to the newest on the right. Every graph has its own scale from
@@ -615,7 +629,7 @@ static void buildGraph(const DebugUi &ui, const char *pName, const f32 *pTimesMs
     const ImVec2 min = ImGui::GetCursorScreenPos();
     const ImVec2 max(min.x + size.x, min.y + size.y);
     ImDrawList *pDrawList = ImGui::GetWindowDrawList();
-    pDrawList->AddRectFilled(min, max, TrackColor, ImGui::GetStyle().FrameRounding);
+    pDrawList->AddRectFilled(min, max, UiTrackColor, ImGui::GetStyle().FrameRounding);
 
     const f32 bottomY = max.y - ui.scale;
     const f32 topMs = glm::max(peakMs, budgetMs);
@@ -623,7 +637,7 @@ static void buildGraph(const DebugUi &ui, const char *pName, const f32 *pTimesMs
     if (budgetMs > 0.0f)
     {
         const f32 budgetY = bottomY - (budgetMs * pixelsPerMs);
-        pDrawList->AddRectFilled(ImVec2(min.x, budgetY), ImVec2(max.x, budgetY + ui.scale), BudgetLineColor);
+        pDrawList->AddRectFilled(ImVec2(min.x, budgetY), ImVec2(max.x, budgetY + ui.scale), UiBudgetLineColor);
     }
 
     const f32 stepX = size.x / static_cast<f32>(DebugUiHistoryLength - 1u);
@@ -634,12 +648,12 @@ static void buildGraph(const DebugUi &ui, const char *pName, const f32 *pTimesMs
         const f32 timeMs = pTimesMs[(ui.history.nextIndex + i) % DebugUiHistoryLength];
         points[i] = ImVec2(min.x + (static_cast<f32>(i) * stepX), bottomY - (timeMs * pixelsPerMs));
     }
-    pDrawList->AddPolyline(points + firstRecorded, static_cast<i32>(ui.history.count), GraphLineColor, ui.scale);
+    pDrawList->AddPolyline(points + firstRecorded, static_cast<i32>(ui.history.count), UiGraphLineColor, ui.scale);
 
     char text[64];
     ImFormatString(text, sizeof(text), (peakMs < 1.0f) ? "avg %.3f  peak %.3f ms" : "avg %.2f  peak %.2f ms",
                    averageOf(ui.history, pTimesMs), static_cast<f64>(peakMs));
-    drawBarText(min, ImVec2(max.x, min.y + textHeight), pName, text);
+    uiDrawBarText(min, ImVec2(max.x, min.y + textHeight), pName, text);
     ImGui::Dummy(size);
 }
 
@@ -649,38 +663,38 @@ static void buildGeometry(const DebugUiStats &stats, DebugUiSettings *pSettings)
     {
         return;
     }
-    if (!beginPanel("Geometry"))
+    if (!uiBeginPanel("Geometry"))
     {
-        endPanel();
+        uiEndPanel();
         return;
     }
 
     char rendered[32];
     char total[32];
-    formatCount(rendered, sizeof(rendered), stats.renderedTriangleCount);
-    formatCount(total, sizeof(total), stats.sourceTriangleCount);
-    beginRow("Triangles");
+    uiFormatCount(rendered, sizeof(rendered), stats.renderedTriangleCount);
+    uiFormatCount(total, sizeof(total), stats.sourceTriangleCount);
+    uiBeginRow("Triangles");
     ImGui::Text("%s / %s", rendered, total);
     ImGui::SetItemTooltip("Rendered / in the source meshes");
 
-    formatCount(rendered, sizeof(rendered), stats.visibleClusterCount);
-    formatCount(total, sizeof(total), stats.totalClusterCount);
-    beginRow("Clusters");
+    uiFormatCount(rendered, sizeof(rendered), stats.visibleClusterCount);
+    uiFormatCount(total, sizeof(total), stats.totalClusterCount);
+    uiBeginRow("Clusters");
     ImGui::Text("%s / %s", rendered, total);
     ImGui::SetItemTooltip("Rendered / in all LODs");
 
-    beginRow("LOD Levels");
+    uiBeginRow("LOD Levels");
     ImGui::Text("%u", stats.lodLevelCount);
 
     if (stats.textureCount > 0u)
     {
-        beginRow("Textures");
+        uiBeginRow("Textures");
         ImGui::Text("%u, %.2f GB", stats.textureCount, static_cast<f64>(stats.textureSizeBytes) / 1000000000.0);
     }
 
-    beginRow("LOD Error");
+    uiBeginRow("LOD Error");
     buildLodErrorSlider(&pSettings->lodErrorPixels);
-    endPanel();
+    uiEndPanel();
 }
 
 static void buildCulling(const DebugUiStats &stats, DebugUiSettings *pSettings)
@@ -689,29 +703,29 @@ static void buildCulling(const DebugUiStats &stats, DebugUiSettings *pSettings)
     {
         return;
     }
-    if (!beginPanel("Culling"))
+    if (!uiBeginPanel("Culling"))
     {
-        endPanel();
+        uiEndPanel();
         return;
     }
 
     char count[32];
-    formatCount(count, sizeof(count), stats.occludedClusterCount);
-    beginRow("Occluded");
+    uiFormatCount(count, sizeof(count), stats.occludedClusterCount);
+    uiBeginRow("Occluded");
     ImGui::Text("%s clusters", count);
     ImGui::SetItemTooltip("In view, but hidden behind something else");
 
-    formatCount(count, sizeof(count), stats.secondPhaseClusterCount);
-    beginRow("Second Pass");
+    uiFormatCount(count, sizeof(count), stats.secondPhaseClusterCount);
+    uiBeginRow("Second Pass");
     ImGui::Text("%s clusters", count);
     ImGui::SetItemTooltip("Hidden in the last frame, but visible now");
 
-    beginRow("Occlusion");
+    uiBeginRow("Occlusion");
     ImGui::Checkbox("Enabled", &pSettings->isOcclusionEnabled);
-    beginRow("");
+    uiBeginRow("");
     ImGui::Checkbox("Freeze", &pSettings->isCullingFrozen);
     ImGui::SetItemTooltip("Keeps drawing the current clusters, to look at them from elsewhere.");
-    endPanel();
+    uiEndPanel();
 }
 
 static void buildLighting(const DebugUiStats &stats, DebugUiSettings *pSettings)
@@ -720,14 +734,14 @@ static void buildLighting(const DebugUiStats &stats, DebugUiSettings *pSettings)
     {
         return;
     }
-    if (!beginPanel("Lighting"))
+    if (!uiBeginPanel("Lighting"))
     {
-        endPanel();
+        uiEndPanel();
         return;
     }
 
     f32 sunPercent = pSettings->sunScale * 100.0f;
-    beginRow("Sun");
+    uiBeginRow("Sun");
     if (ImGui::SliderFloat("##sun", &sunPercent, MinSunPercent, 100.0f, "%.2f %%",
                            ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
     {
@@ -735,22 +749,19 @@ static void buildLighting(const DebugUiStats &stats, DebugUiSettings *pSettings)
     }
     ImGui::SetItemTooltip("Dims the sun and the sky. The exposure follows, so that lamps show at night.");
 
-    beginRow("Exposure");
+    uiBeginRow("Exposure");
     ImGui::SliderFloat("##exposure", &pSettings->exposureStops, -MaxExposureStops, MaxExposureStops, "%+.1f stops",
                        ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
 
     if (stats.lightCount > 0u)
     {
-        beginRow("Lights");
+        uiBeginRow("Lights");
         ImGui::Text("%u", stats.lightCount);
-        beginRow("");
+        uiBeginRow("");
         ImGui::Checkbox("Clusters", &pSettings->isLightCullingEnabled);
         ImGui::SetItemTooltip("Without them, every pixel tests all lights. The image must stay the same.");
     }
-    beginRow("Shadows");
-    ImGui::Checkbox("Enabled##shadows", &pSettings->areShadowsEnabled);
-    ImGui::SetItemTooltip("Of the sun and the lamps. Only scenes have any.");
-    endPanel();
+    uiEndPanel();
 }
 
 // A field that fills up with its value. The scale is logarithmic, as small thresholds need finer control.
@@ -769,11 +780,11 @@ static void buildLodErrorSlider(f32 *pErrorPixels)
     }
 
     const bool isHighlighted = ImGui::IsItemHovered() || ImGui::IsItemActive();
-    drawBar(min, max, glm::log2(1.0f + *pErrorPixels) / logRange, isHighlighted ? FieldHoveredColor : FieldColor,
-            isHighlighted ? AccentHoveredColor : AccentColor);
+    uiDrawBar(min, max, glm::log2(1.0f + *pErrorPixels) / logRange, isHighlighted ? UiFieldHoveredColor : UiFieldColor,
+            isHighlighted ? UiAccentHoveredColor : UiAccentColor);
     char value[32];
     ImFormatString(value, sizeof(value), "%.2f px", static_cast<f64>(*pErrorPixels));
-    drawBarText(min, max, "", value);
+    uiDrawBarText(min, max, "", value);
     if (!ImGui::IsItemActive())
     {
         ImGui::SetItemTooltip("Largest simplification error to accept on screen.\n0 draws the source triangles.");
@@ -812,148 +823,40 @@ static void buildLodLegend(u32 lodLevelCount)
 
 static void buildView(const DebugUiStats &stats, DebugUiSettings *pSettings)
 {
-    if (!beginPanel("Viewport"))
+    if (!uiBeginPanel("Viewport"))
     {
-        endPanel();
+        uiEndPanel();
         return;
     }
 
-    beginRow("Resolution");
+    uiBeginRow("Resolution");
     ImGui::Text("%u x %u", stats.screenExtent.x, stats.screenExtent.y);
-    buildCombo("Present Mode", "Shortcut: V", stats.ppPresentModeNames, stats.presentModeCount,
+    uiCombo("Present Mode", "Shortcut: V", stats.ppPresentModeNames, stats.presentModeCount,
                &pSettings->presentMode);
     if (stats.totalClusterCount > 0u)
     {
-        buildCombo("Shading", "Shortcut: M", ShadingModeNames, ARRAY_COUNT(ShadingModeNames),
+        uiCombo("Shading", "Shortcut: M", ShadingModeNames, ARRAY_COUNT(ShadingModeNames),
                    &pSettings->shadingMode);
         if (pSettings->shadingMode == GpuShadingModeLodLevel)
         {
-            beginRow("");
+            uiBeginRow("");
             buildLodLegend(stats.lodLevelCount);
         }
         if (pSettings->shadingMode == GpuShadingModeDepthPyramid)
         {
             const u32 firstMip = 0u;
             const u32 lastMip = GpuPyramidMaxMips - 1u;
-            beginRow("Mip");
+            uiBeginRow("Mip");
             ImGui::SliderScalar("##mip", ImGuiDataType_U32, &pSettings->debugPyramidMip, &firstMip, &lastMip, "%u",
                                 ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
         }
-        beginRow("Camera");
+        uiBeginRow("Camera");
         ImGui::Checkbox("Turntable", &pSettings->isTurntableEnabled);
         ImGui::SameLine();
         pSettings->isCameraResetRequested = ImGui::Button("Reset", ImVec2(-FLT_MIN, 0.0f));
         ImGui::SetItemTooltip("Shortcut: R");
     }
-    endPanel();
-}
-
-// A rounded box with a foldable title. Returns whether it is unfolded; call endPanel in both cases.
-static bool beginPanel(const char *pTitle)
-{
-    ImGui::BeginChild(pTitle, ImVec2(0.0f, 0.0f),
-                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    const u32 transparent = IM_COL32(0x00, 0x00, 0x00, 0x00);
-    ImGui::PushStyleColor(ImGuiCol_Header, transparent);
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, transparent);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, transparent);
-    ImGui::PushStyleVarX(ImGuiStyleVar_FramePadding, ImGui::GetStyle().FramePadding.x * 0.25f);
-    const bool isOpen = ImGui::CollapsingHeader(pTitle, ImGuiTreeNodeFlags_DefaultOpen);
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(3);
-    return isOpen;
-}
-
-static void endPanel()
-{
-    ImGui::EndChild();
-}
-
-// Puts the label in the left column, aligned to the value that follows in the right one.
-static void beginRow(const char *pLabel)
-{
-    const f32 rowWidth = ImGui::GetContentRegionAvail().x;
-    const f32 startX = ImGui::GetCursorPosX();
-    const f32 labelWidth = rowWidth * LabelShare;
-    ImGui::AlignTextToFramePadding();
-    ImGui::SetCursorPosX(startX + glm::max(labelWidth - ImGui::CalcTextSize(pLabel).x, 0.0f));
-    ImGui::PushStyleColor(ImGuiCol_Text, DimTextColor);
-    ImGui::TextUnformatted(pLabel);
-    ImGui::PopStyleColor();
-    ImGui::SameLine(startX + labelWidth + ImGui::GetStyle().ItemSpacing.x);
-    ImGui::SetNextItemWidth(-FLT_MIN);
-}
-
-static void buildCombo(const char *pLabel, const char *pTooltip, const char *const *ppNames, u32 nameCount,
-                       u32 *pIndex)
-{
-    beginRow(pLabel);
-    ImGui::PushID(pLabel);
-    if (ImGui::BeginCombo("##combo", ppNames[*pIndex]))
-    {
-        for (u32 i = 0u; i < nameCount; i += 1u)
-        {
-            if (ImGui::Selectable(ppNames[i], i == *pIndex))
-            {
-                *pIndex = i;
-            }
-        }
-        ImGui::EndCombo();
-    }
-    else
-    {
-        ImGui::SetItemTooltip("%s", pTooltip);
-    }
-    ImGui::PopID();
-}
-
-// Clipping the fill instead of shortening it keeps its left corners round at any value.
-static void drawBar(ImVec2 min, ImVec2 max, f32 fraction, u32 trackColor, u32 fillColor)
-{
-    ImDrawList *pDrawList = ImGui::GetWindowDrawList();
-    const f32 rounding = ImGui::GetStyle().FrameRounding;
-    pDrawList->AddRectFilled(min, max, trackColor, rounding);
-    if (fraction > 0.0f)
-    {
-        const f32 fillWidth = (max.x - min.x) * glm::min(fraction, 1.0f);
-        pDrawList->PushClipRect(min, ImVec2(min.x + fillWidth, max.y), true);
-        pDrawList->AddRectFilled(min, max, fillColor, rounding);
-        pDrawList->PopClipRect();
-    }
-}
-
-static void drawBarText(ImVec2 min, ImVec2 max, const char *pLeftText, const char *pRightText)
-{
-    ImDrawList *pDrawList = ImGui::GetWindowDrawList();
-    const u32 color = ImGui::GetColorU32(ImGuiCol_Text);
-    const f32 padding = ImGui::GetStyle().FramePadding.x;
-    const f32 textY = min.y + (((max.y - min.y) - ImGui::GetFontSize()) * 0.5f);
-    pDrawList->AddText(ImVec2(min.x + padding, textY), color, pLeftText);
-    pDrawList->AddText(ImVec2(max.x - padding - ImGui::CalcTextSize(pRightText).x, textY), color, pRightText);
-}
-
-// Keeps the text equally long from 1 to 99 ms.
-static void formatMillis(char *pOutText, usize capacity, f64 timeMs)
-{
-    ImFormatString(pOutText, capacity, (timeMs < 10.0) ? "%.2f ms" : "%.1f ms", timeMs);
-}
-
-static void formatCount(char *pOutText, usize capacity, u64 count)
-{
-    const f64 value = static_cast<f64>(count);
-    if (count >= 1000000u)
-    {
-        ImFormatString(pOutText, capacity, "%.2f M", value / 1000000.0);
-    }
-    else if (count >= 1000u)
-    {
-        ImFormatString(pOutText, capacity, "%.1f K", value / 1000.0);
-    }
-    else
-    {
-        ImFormatString(pOutText, capacity, "%llu", static_cast<unsigned long long>(count));
-    }
+    uiEndPanel();
 }
 
 void debugUiDraw(DebugUi *pUi, GfxCommandBuffer *pCommands, u32 frameSlot)
@@ -1088,13 +991,22 @@ static void drawLists(const DebugUi &ui, const ImDrawData &drawData, GfxCommandB
                 continue;
             }
 
-            const DebugUiTexture &texture = ui.textures[textureId - 1u];
             GpuDebugUiParams params{};
+            if (textureId >= ShadowUiFirstMapViewId)
+            {
+                params.mapView = ui.shadows.mapViews[textureId - ShadowUiFirstMapViewId];
+                params.textureWidth = static_cast<u32>(params.mapView.lookup.atlasWidth);
+                params.textureHeight = static_cast<u32>(params.mapView.lookup.atlasHeight);
+            }
+            else
+            {
+                const DebugUiTexture &texture = ui.textures[textureId - 1u];
+                params.textureBda = texture.texels.gpuAddress;
+                params.textureWidth = texture.extent.x;
+                params.textureHeight = texture.extent.y;
+            }
             params.verticesBda = frameHeap.gpuAddress + offsetof(FrameGeometry, vertices);
             params.indicesBda = frameHeap.gpuAddress + offsetof(FrameGeometry, indices);
-            params.textureBda = texture.texels.gpuAddress;
-            params.textureWidth = texture.extent.x;
-            params.textureHeight = texture.extent.y;
             params.screenWidth = screenExtent.x;
             params.screenHeight = screenExtent.y;
             pGeometry->params[drawCount] = params;

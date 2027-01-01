@@ -22,6 +22,7 @@ static constexpr glm::vec3 DefaultSunDirection{ 0.398f, 0.597f, 0.697f };
 static constexpr glm::vec3 DefaultSunIlluminance{ 7200.0f, 6750.0f, 6075.0f };
 
 static_assert(MeshPassFrameSlots <= SunShadowFrameSlots, "SunShadowFrameSlots must cover MeshPassFrameSlots.");
+static_assert(MeshPassFrameSlots <= ShadowProbeFrameSlots, "ShadowProbeFrameSlots must cover MeshPassFrameSlots.");
 static_assert(GpuSamplerMaterial == static_cast<u32>(GfxSampler::AnisotropicRepeat), "Sampler index mismatch.");
 static_assert(MeshPassMaxVisibleClusters <= GpuVisibilityMaxClusters, "Cluster indices must fit the texel.");
 static_assert(GpuPyramidMaxMips <= GfxMaxTextureMips, "The depth pyramid needs more mips than textures can have.");
@@ -99,7 +100,8 @@ bool meshPassCreate(GfxDevice *pDevice, Arena *pArena, const MeshPassShaders *pS
     pOutPass->pDevice = pDevice;
     bool ok = createPsos(pDevice, *pShaders, &pOutPass->psos) &&
               shadowPassCreate(pDevice, &pShaders->shadow, &pOutPass->shadows) &&
-              sunShadowCreate(pDevice, &pShaders->sunShadow, &pOutPass->sunShadow);
+              sunShadowCreate(pDevice, &pShaders->sunShadow, &pOutPass->sunShadow) &&
+              shadowProbeCreate(pDevice, &pShaders->shadowProbe, &pOutPass->shadowProbe);
 
     pOutPass->pMeshes = static_cast<MeshPassMesh*>(arenaAlloc(pArena, sizeof(MeshPassMesh) * MeshPassMaxMeshes,
                                                               alignof(MeshPassMesh)));
@@ -212,6 +214,7 @@ void meshPassDestroy(MeshPass *pPass)
     destroyTargets(pPass);
     shadowPassDestroy(&pPass->shadows);
     sunShadowDestroy(&pPass->sunShadow);
+    shadowProbeDestroy(&pPass->shadowProbe);
     for (u32 i = 0u; i < MeshPassMaxFiles; i += 1u)
     {
         gfxDestroyGpuHeap(&pPass->geometryHeaps[i]);
@@ -703,7 +706,8 @@ bool meshPassSetShaders(MeshPass *pPass, const MeshPassShaders *pShaders)
         return false;
     }
     if (!shadowPassSetShaders(&pPass->shadows, &pShaders->shadow) ||
-        !sunShadowSetShaders(&pPass->sunShadow, &pShaders->sunShadow))
+        !sunShadowSetShaders(&pPass->sunShadow, &pShaders->sunShadow) ||
+        !shadowProbeSetShader(&pPass->shadowProbe, &pShaders->shadowProbe))
     {
         destroyPsos(&newPsos);
         return false;
@@ -830,7 +834,7 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
     const u32 slot = pRecorder->frameSlot;
     const u64 stateOffset = offsetof(FrameConstants, cullingState);
     GfxCommandBuffer *pCommands = pRecorder->pCommands;
-    const bool hasShadows = pDesc->areShadowsEnabled && shadowPassPrepare(&pPass->shadows, pCommands);
+    const bool hasShadows = pDesc->areLampShadowsEnabled && shadowPassPrepare(&pPass->shadows, pCommands);
     const u64 sunShadowAddress = updateSunShadow(pPass, pCommands, *pDesc, slot);
     writeFrameConstants(pPass, *pDesc, slot, usesPyramid, hasShadows, sunShadowAddress);
 
@@ -910,6 +914,19 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
         framePassEnd(pRecorder);
     }
 
+    if (pDesc->pProbeRequest != nullptr)
+    {
+        ShadowProbeDrawDesc probeDesc{};
+        probeDesc.pRequest = pDesc->pProbeRequest;
+        probeDesc.cameraPosition = pDesc->cameraPosition;
+        probeDesc.meshPassParamsAddress = getParamsAddress(*pPass, slot, 0u);
+        probeDesc.pLampAtlas = hasShadows ? pPass->shadows.pAtlas : nullptr;
+        probeDesc.pSunAtlas = (sunShadowAddress != 0u) ? pPass->sunShadow.pAtlas : nullptr;
+        framePassBegin(pRecorder, FramePass::ShadowProbe);
+        shadowProbeRecord(&pPass->shadowProbe, pCommands, slot, &probeDesc);
+        framePassEnd(pRecorder);
+    }
+
     gfxBarrier(pCommands, GfxStageCompute | GfxStageRaster, GfxStageBlit | GfxStageCopy);
     gfxCopyGpuHeap(pCommands, &pPass->frameHeaps[slot], stateOffset, &pPass->cullingStateHeap, 0u,
                    sizeof(GpuCullingState));
@@ -925,7 +942,7 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
 static u64 updateSunShadow(MeshPass *pPass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc &desc, u32 frameSlot)
 {
     const bool hasSun = (pPass->sunIlluminance != glm::vec3(0.0f)) && (desc.sunScale > 0.0f);
-    if (!desc.areShadowsEnabled || !hasSun)
+    if (!desc.isSunShadowEnabled || !hasSun)
     {
         return 0u;
     }
@@ -933,7 +950,7 @@ static u64 updateSunShadow(MeshPass *pPass, GfxCommandBuffer *pCommands, const M
     SunShadowView view{};
     view.cameraPosition = desc.cameraPosition;
     view.relativeToClip = desc.relativeToClip;
-    view.sunDirection = pPass->sunDirection;
+    view.sunDirection = desc.sunDirection;
     return sunShadowUpdate(&pPass->sunShadow, pCommands, &view, frameSlot, getParamsAddress(*pPass, frameSlot, 0u));
 }
 
@@ -964,6 +981,13 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u
     writeViewParams(*pPass, desc, &params);
     writeLightParams(*pPass, desc, frameHeap, pConstants, &params);
     params.sunShadowBda = sunShadowAddress;
+    params.sunShadowBias = pPass->sunShadow.settings.bias;
+    params.sunShadowKernelSize = pPass->sunShadow.settings.kernelSize;
+    params.shadowLodErrorTexels = pPass->shadows.settings.lodErrorTexels;
+    params.shadowNearPlaneShare = pPass->shadows.settings.nearPlaneShare;
+    params.shadowBias = pPass->shadows.settings.bias;
+    params.shadowKernelSize = pPass->shadows.settings.kernelSize;
+    params.inspectedLight = desc.inspectedLight;
     if (hasShadows)
     {
         params.flags |= GpuMeshPassFlagShadows;
@@ -1101,7 +1125,7 @@ static void writeLightParams(const MeshPass &pass, const MeshPassDrawDesc &desc,
 
     const glm::vec3 sunIlluminance = pass.sunIlluminance * desc.sunScale;
     const f32 skyIlluminance = glm::dot(sunIlluminance, glm::vec3(0.2126f, 0.7152f, 0.0722f));
-    pOutParams->sunDirection = toGpuFloat4(glm::vec4(pass.sunDirection, 0.0f));
+    pOutParams->sunDirection = toGpuFloat4(glm::vec4(desc.sunDirection, 0.0f));
     pOutParams->sunIlluminance = toGpuFloat4(glm::vec4(sunIlluminance, skyIlluminance));
     pOutParams->exposure = glm::exp2(desc.exposureStops) * ExposedIlluminance /
                            glm::max(skyIlluminance, ArtificialIlluminance);

@@ -144,6 +144,12 @@
 
   * The depth slope for filtering comes from the plane of the shaded triangle, as for local lights.
 
+* \[x\] **Shadow Debugging:** the Shadows tab of the debug UI has the parameters of both techniques, and answers why a surface is or is not in shadow.
+  * The shadow probe (`P`) runs the lookup of the shading pass on the surface under the pointer, on the GPU, and reads back the result: the state for the sun and for each lamp in range, the blocker, and the size of a texel on the surface. Click to pin the point, e.g. to watch it while changing a parameter.
+  * The lamp inspector lists all lamps and unfolds the cube map of one. The sun inspector shows the atlas with its planes, how far the camera is from the next redraw, and why the last one happened; freezing the map allows looking at its hull from outside. Hovering a texel marks its surface in the scene, and both magnify the texels that the probed point is compared with.
+  * Shadow views replace the lit scene by the result of the filter, the planes of the sun, or the texel size on the surface.
+  * Tooling that is not in use costs about 0.02 ms at 4K, for reading the filter size and the biases from parameters.
+
 * \[ \] **Deferred Shadow Pass (if it is faster):** the paper from Final Fantasy XVI filters shadows in a pass of their own, before lighting. Per `8x8` tile it drops lights that are fully in shadow, flags those that are fully visible, and stores one byte per pixel only for the others. The light clusters replace its search for lights. Transparent surfaces, and pixels with several surfaces, still need to filter in place. Its high quality shadows for characters are not needed.
 
 * \[ \] **Discrete Texture Mip Streaming:**

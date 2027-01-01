@@ -5,7 +5,6 @@
 
 
 static constexpr GfxFormat AtlasFormat = GfxFormat::D16Unorm;
-static constexpr u32 PreferredFaceSize = 256u;
 static constexpr u32 MinFaceSize = 32u;
 static constexpr u32 MaxAtlasSize = 16384u;
 
@@ -22,7 +21,7 @@ struct LightConstants
 static bool createPsos(GfxDevice *pDevice, const ShadowPassShaders &shaders, ShadowPassPsos *pOutPsos);
 static void destroyPsos(ShadowPassPsos *pPsos);
 static void destroySceneResources(ShadowPass *pPass);
-static void chooseAtlasLayout(u32 lightCount, u32 *pOutFaceSize, glm::uvec2 *pOutExtent);
+static void chooseAtlasLayout(u32 lightCount, u32 preferredFaceSize, u32 *pOutFaceSize, glm::uvec2 *pOutExtent);
 static void writeConstants(const ShadowPass &pass, u64 meshPassParamsAddress);
 static void cullLight(const ShadowPass &pass, GfxCommandBuffer *pCommands, u32 lightIndex);
 static void drawLight(const ShadowPass &pass, GfxCommandBuffer *pCommands, u32 lightIndex);
@@ -148,9 +147,41 @@ bool shadowPassSetScene(ShadowPass *pPass, const ShadowPassSceneDesc *pDesc)
     return true;
 }
 
+void shadowPassSetSettings(ShadowPass *pPass, const ShadowPassSettings *pSettings)
+{
+    if ((pPass == nullptr) || (pSettings == nullptr))
+    {
+        return;
+    }
+
+    const ShadowPassSettings &current = pPass->settings;
+    const bool needsNewAtlas = pSettings->faceSize != current.faceSize;
+    if (needsNewAtlas || (pSettings->lodErrorTexels != current.lodErrorTexels) ||
+        (pSettings->nearPlaneShare != current.nearPlaneShare))
+    {
+        pPass->isValid = false;
+    }
+    if (needsNewAtlas)
+    {
+        gfxDestroyTexture(pPass->pAtlas);
+        pPass->pAtlas = nullptr;
+        pPass->hasAtlasFailed = false;
+    }
+    pPass->settings = *pSettings;
+}
+
+void shadowPassInvalidate(ShadowPass *pPass)
+{
+    if (pPass != nullptr)
+    {
+        pPass->isValid = false;
+    }
+}
+
 bool shadowPassPrepare(ShadowPass *pPass, GfxCommandBuffer *pCommands)
 {
-    if ((pPass == nullptr) || (pCommands == nullptr) || (pPass->scene.lightCount == 0u))
+    if ((pPass == nullptr) || (pCommands == nullptr) || (pPass->scene.lightCount == 0u) ||
+        pPass->hasAtlasFailed)
     {
         return false;
     }
@@ -159,7 +190,7 @@ bool shadowPassPrepare(ShadowPass *pPass, GfxCommandBuffer *pCommands)
         return true;
     }
 
-    chooseAtlasLayout(pPass->scene.lightCount, &pPass->faceSize, &pPass->atlasExtent);
+    chooseAtlasLayout(pPass->scene.lightCount, pPass->settings.faceSize, &pPass->faceSize, &pPass->atlasExtent);
     GfxTextureDesc atlasDesc{};
     atlasDesc.format = AtlasFormat;
     atlasDesc.extent = pPass->atlasExtent;
@@ -168,17 +199,17 @@ bool shadowPassPrepare(ShadowPass *pPass, GfxCommandBuffer *pCommands)
     if (pPass->pAtlas == nullptr)
     {
         platformLogError("Failed to create the shadow atlas; drawing without shadows.");
-        pPass->scene.lightCount = 0u;
+        pPass->hasAtlasFailed = true;
         return false;
     }
     return true;
 }
 
 // Halves the resolution until all faces fit.
-static void chooseAtlasLayout(u32 lightCount, u32 *pOutFaceSize, glm::uvec2 *pOutExtent)
+static void chooseAtlasLayout(u32 lightCount, u32 preferredFaceSize, u32 *pOutFaceSize, glm::uvec2 *pOutExtent)
 {
     const u32 faceCount = lightCount * GpuShadowFaceCount;
-    u32 faceSize = PreferredFaceSize;
+    u32 faceSize = preferredFaceSize;
     while ((faceSize > MinFaceSize) && (faceCount > ((MaxAtlasSize / faceSize) * (MaxAtlasSize / faceSize))))
     {
         faceSize /= 2u;
@@ -206,6 +237,7 @@ void shadowPassRender(ShadowPass *pPass, GfxCommandBuffer *pCommands, u64 meshPa
         gfxBarrier(pCommands, GfxStageCompute | GfxStageRaster, GfxStageIndirect | GfxStageGeometry | GfxStageRaster);
         drawLight(*pPass, pCommands, i);
     }
+    pPass->renderCount += 1u;
     pPass->isValid = true;
 }
 

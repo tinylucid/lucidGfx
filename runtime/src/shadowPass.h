@@ -22,6 +22,17 @@ struct ShadowPassPsos
     GfxPso *pMasked;
 };
 
+struct ShadowPassSettings
+{
+    u32 faceSize = 256u; // Texels per axis, with the border. Smaller if the atlas would get too large.
+    f32 lodErrorTexels = 0.1f; // Finer than on screen, as the maps are rendered only once.
+    f32 nearPlaneShare = 1.0f / 64.0f; // Of the range of a light. Anything closer casts no shadow.
+
+    // Only matter while shading, so changing them keeps the maps.
+    f32 bias = 0.001f; // In world units, on top of the LOD errors.
+    u32 kernelSize = 3u; // 1, 3 or 5 texels per axis.
+};
+
 struct ShadowPassSceneDesc
 {
     u32 lightCount;
@@ -46,7 +57,10 @@ struct ShadowPass
     glm::uvec2 atlasExtent{ 0u, 0u };
     u32 faceSize = 0u;
     ShadowPassSceneDesc scene{};
+    ShadowPassSettings settings{};
+    u32 renderCount = 0u;
     bool isValid = false; // The atlas shows the current scene.
+    bool hasAtlasFailed = false; // Until another size is chosen.
 };
 
 [[nodiscard]] bool shadowPassCreate(GfxDevice *pDevice, const ShadowPassShaders *pShaders, ShadowPass *pOutPass);
@@ -57,6 +71,9 @@ void shadowPassDestroy(ShadowPass *pPass);
 [[nodiscard]] bool shadowPassSetShaders(ShadowPass *pPass, const ShadowPassShaders *pShaders);
 // Without lights, the pass does nothing. On failure, too.
 [[nodiscard]] bool shadowPassSetScene(ShadowPass *pPass, const ShadowPassSceneDesc *pDesc);
+// Keeps the maps if they do not depend on what has changed.
+void shadowPassSetSettings(ShadowPass *pPass, const ShadowPassSettings *pSettings);
+void shadowPassInvalidate(ShadowPass *pPass);
 
 // Creates the atlas if the scene needs one. Call before the parameters of the mesh pass are written, as they refer to
 // it. Returns false if there are no shadows.

@@ -31,6 +31,7 @@ build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...
 | Scroll | Zoom |
 | `R` | Reset the camera |
 | `M` | Next shading mode |
+| `P` | Shadow probe: explains the shadow under the pointer, click to pin |
 | `V` | Next present mode |
 | `F1` | Debug text (debug builds only) |
 | `F2` | Debug UI |

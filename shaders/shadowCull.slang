@@ -40,8 +40,8 @@ void shadowCullMain(uint taskIndex : SV_GroupID, uint threadIndex : SV_GroupThre
     float faceScale = getFaceScale(pParams);
     LodView lodView;
     lodView.position = lightPosition;
-    lodView.nearPlaneDistance = getShadowNearPlane(light);
-    lodView.errorPerDistance = (2.0f * GpuShadowLodErrorTexels) / (faceScale * float(pParams->shadowFaceSize));
+    lodView.nearPlaneDistance = getShadowNearPlane(pParams, light);
+    lodView.errorPerDistance = (2.0f * pParams->shadowLodErrorTexels) / (faceScale * float(pParams->shadowFaceSize));
 
     bool isInRange = false;
     float3 toCluster = float3(0.0f);

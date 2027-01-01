@@ -33,6 +33,7 @@ struct PlatformInputState
     bool vsyncTogglePressed;
     bool cameraResetPressed;
     bool shadingModePressed;
+    bool shadowProbePressed;
     bool debugTextTogglePressed;
     bool debugUiTogglePressed;
 };

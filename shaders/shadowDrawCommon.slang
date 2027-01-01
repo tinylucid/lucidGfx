@@ -34,7 +34,7 @@ static bool loadShadowGeometry(GpuShadowPassParams *pShadow, uint2 groupId, out 
     geometry.meshlet = geometry.mesh.meshletsBda[cluster.meshletIndex];
     geometry.localToRelative = loadLocalToRelative(instance);
     geometry.lightPosition = light.positionAndRange.xyz;
-    geometry.nearPlaneDistance = getShadowNearPlane(light);
+    geometry.nearPlaneDistance = getShadowNearPlane(pParams, light);
     geometry.face = cluster.instanceAndFace >> GpuShadowInstanceBits;
     geometry.materialId = instance.materialId;
     geometry.vertexCount = gpuGetMeshletVertexCount(geometry.meshlet.vertexAndTriCount);

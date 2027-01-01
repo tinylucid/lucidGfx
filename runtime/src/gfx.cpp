@@ -1634,10 +1634,12 @@ static GfxGpuHeap createGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType
     vkGetBufferMemoryRequirements(pDevice->hDevice, hBuffer, &memReqs);
 
     u32 memTypeIndex = InvalidMemoryTypeIndex;
-    if (memoryType == GfxMemoryType::CpuVisible)
+    const bool isMapped = memoryType != GfxMemoryType::GpuOnly;
+    if (isMapped)
     {
         const VkMemoryPropertyFlags preferred =
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+            ((memoryType == GfxMemoryType::CpuCached) ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+                                                      : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) |
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         memTypeIndex = findMemoryTypeIndex(pDevice->hPhysicalDevice, memReqs.memoryTypeBits, preferred);
@@ -1685,7 +1687,7 @@ static GfxGpuHeap createGpuHeap(GfxDevice *pDevice, u64 sizeBytes, GfxMemoryType
     }
 
     void *pMapped = nullptr;
-    if (memoryType == GfxMemoryType::CpuVisible)
+    if (isMapped)
     {
         if (vkMapMemory(pDevice->hDevice, hMemory, 0u, alignedSize, 0u, &pMapped) != VK_SUCCESS)
         {

@@ -107,9 +107,12 @@ add_executable(lucid_runtime
     src/meshPass.cpp
     src/orbitCamera.cpp
     src/shadowPass.cpp
+    src/shadowProbe.cpp
+    src/shadowUi.cpp
     src/stringUtil.cpp
     src/sunShadow.cpp
     src/texturePak.cpp
+    src/uiWidgets.cpp
     "${INTER_HEADER}"
 )
 target_include_directories(lucid_runtime SYSTEM PRIVATE "${INTER_HEADER_DIR}")

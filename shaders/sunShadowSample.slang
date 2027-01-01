@@ -3,46 +3,71 @@
 
 static const float SunShadowDepthBias = 0.000001f; // Rounding of 32-bit depth.
 
-// Part of the sunlight that arrives. Everything outside of the hull is lit.
-static float sampleSunShadow(GpuMeshPassParams *pParams, ShadowReceiver receiver)
+// The plane that the sunlight through a position leaves the hull through.
+static uint findSunFace(GpuSunShadowParams *pSunShadow, float3 relativePosition)
 {
-    if (dot(receiver.normal, pParams->sunDirection.xyz) <= 0.0f)
-    {
-        return 0.0f;
-    }
-
-    GpuSunShadowParams *pSunShadow = pParams->sunShadowBda;
     uint faceIndex = 0u;
     float nearestExit = 3.0e38f;
     for (uint i = 0u; i < pSunShadow->faceCount; i++)
     {
-        float exitDistance = dot(pSunShadow->faces[i].exitDistance, float4(receiver.position, 1.0f));
+        float exitDistance = dot(pSunShadow->faces[i].exitDistance, float4(relativePosition, 1.0f));
         faceIndex = (exitDistance < nearestExit) ? i : faceIndex;
         nearestExit = min(exitDistance, nearestExit);
     }
+    return faceIndex;
+}
 
+static float2 getSunShadowTexel(GpuSunShadowFace face, float4 facePosition)
+{
+    return (((facePosition.xy / facePosition.w) * 0.5f) + 0.5f) * face.tile.zw;
+}
+
+static ShadowQuery querySunShadow(GpuMeshPassParams *pParams, ShadowReceiver receiver)
+{
+    ShadowQuery query = {};
+    if (dot(receiver.normal, pParams->sunDirection.xyz) <= 0.0f)
+    {
+        query.state = GpuShadowStateFacesAway;
+        return query;
+    }
+    if (pParams->sunShadowBda == nullptr)
+    {
+        query.state = GpuShadowStateNoMap;
+        return query;
+    }
+
+    GpuSunShadowParams *pSunShadow = pParams->sunShadowBda;
+    uint faceIndex = findSunFace(pSunShadow, receiver.position);
     GpuSunShadowFace face = pSunShadow->faces[faceIndex];
     float4 position = projectToSunFace(face, receiver.position);
     if ((position.w <= 0.0f) || any(abs(position.xy) > position.w))
     {
-        return 1.0f;
+        query.state = GpuShadowStateOutsideMap;
+        return query;
     }
 
     // The simplified triangles here and in the shadow map may both be off by their LOD error.
-    float bias = MinShadowBias + (2.0f * length(receiver.position) * pParams->lodErrorPerDistance);
+    float bias = pParams->sunShadowBias + (2.0f * length(receiver.position) * pParams->lodErrorPerDistance);
     float4 plane = float4(receiver.normal, -dot(receiver.normal, receiver.position) - bias);
     float4 facePlane = float4(dot(face.planeToClip[0], plane), dot(face.planeToClip[1], plane),
                               dot(face.planeToClip[2], plane), dot(face.planeToClip[3], plane));
     float3 planeDepth = -facePlane.xyw / facePlane.z; // Slopes and depth in the middle of the tile.
+    float2 texel = getSunShadowTexel(face, position);
 
-    ShadowLookup lookup;
-    lookup.textureIndex = pSunShadow->textureIndex;
-    lookup.atlasSize = float2(pSunShadow->atlasSize);
-    lookup.tileOrigin = face.tile.xy;
-    lookup.texel = (((position.xy / position.w) * 0.5f) + 0.5f) * face.tile.zw;
-    lookup.planeSlope = (planeDepth.xy * 2.0f) / face.tile.zw;
-    lookup.planeDepth = planeDepth.z - planeDepth.x - planeDepth.y;
-    lookup.pointDepth = position.z / position.w;
-    lookup.depthBias = SunShadowDepthBias;
-    return filterShadow(lookup);
+    query.state = GpuShadowStateFiltered;
+    query.face = faceIndex;
+    query.lookup.textureIndex = pSunShadow->textureIndex;
+    query.lookup.kernelSize = pParams->sunShadowKernelSize;
+    query.lookup.atlasWidth = float(pSunShadow->atlasSize);
+    query.lookup.atlasHeight = float(pSunShadow->atlasSize);
+    query.lookup.tileX = face.tile.x;
+    query.lookup.tileY = face.tile.y;
+    query.lookup.texelX = texel.x;
+    query.lookup.texelY = texel.y;
+    query.lookup.planeDepth = planeDepth.z - planeDepth.x - planeDepth.y;
+    query.lookup.planeSlopeX = (planeDepth.x * 2.0f) / face.tile.z;
+    query.lookup.planeSlopeY = (planeDepth.y * 2.0f) / face.tile.w;
+    query.lookup.pointDepth = position.z / position.w;
+    query.lookup.depthBias = SunShadowDepthBias;
+    return query;
 }

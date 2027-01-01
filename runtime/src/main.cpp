@@ -32,11 +32,13 @@ static constexpr const char *DefaultMeshPaths[] = { "cooked/nymph.meshbin" };
 static constexpr f32 VerticalFovRadians = 0.7f;
 static constexpr f64 TurntableRadiansPerSecond = 0.4;
 static constexpr f32 DefaultLodErrorPixels = 1.0f;
+static constexpr f32 LampFocusZoom = 0.02f; // The closest that the camera gets without passing its target.
 static constexpr f32 SceneCameraZoom = 0.05f; // Distance to the orbit target, relative to the size of the scene.
 
 static_assert(FramesInFlight <= MeshPassFrameSlots, "MeshPassFrameSlots must cover FramesInFlight.");
 static_assert(FramesInFlight <= GfxTimestampSlots, "GfxTimestampSlots must cover FramesInFlight.");
 static_assert(FramesInFlight <= DebugUiFrameSlots, "DebugUiFrameSlots must cover FramesInFlight.");
+static_assert(FramePassCount <= DebugUiMaxPasses, "The debug UI must show all passes.");
 static_assert(MeshPassMaxFiles <= MeshPassMaxInstances, "Every .meshbin must fit as an instance.");
 
 #if defined(LUCID_DEBUG)
@@ -81,7 +83,7 @@ static constexpr const char *ShaderDirs[] =
 #endif
 };
 
-static constexpr u32 MaxShadersPerSet = 18u;
+static constexpr u32 MaxShadersPerSet = 19u;
 
 enum class ShaderSet : u32
 {
@@ -108,7 +110,8 @@ static constexpr ShaderSetInfo ShaderSetLut[static_cast<u32>(ShaderSet::Count)] 
                     "visibilityMasked.frag.shdr", "visibilityShade.comp.shdr", "transparent.frag.shdr",
                     "lightCull.comp.shdr", "shadowCull.comp.shdr", "shadowDepth.mesh.shdr",
                     "shadowMasked.mesh.shdr", "shadowMasked.frag.shdr", "sunShadowCull.comp.shdr",
-                    "sunShadowDepth.mesh.shdr", "sunShadowMasked.mesh.shdr", "sunShadowMasked.frag.shdr" }, 18u },
+                    "sunShadowDepth.mesh.shdr", "sunShadowMasked.mesh.shdr", "sunShadowMasked.frag.shdr",
+                    "shadowProbe.comp.shdr" }, 19u },
     { "debugText", { "debugText.vert.shdr", "debugText.frag.shdr" }, 2u },
     { "debugUi", { "debugUi.vert.shdr", "debugUi.frag.shdr" }, 2u }
 };
@@ -177,7 +180,8 @@ struct App
     f32 sunScale = 1.0f;
     f32 exposureStops = 0.0f;
     bool isLightCullingEnabled = true;
-    bool areShadowsEnabled = true;
+    ShadowUiSettings shadowSettings{};
+    ShadowProbeResult shadowProbe{};
     bool isOcclusionEnabled = true;
     bool isCullingFrozen = false;
     u64 lastSceneUpdateNs = 0u;
@@ -208,7 +212,11 @@ static bool loadShaderStage(const char *pFileName, Arena *pArena, GfxShaderStage
 static void destroyApp(App *pApp);
 static void beginFrameStats(FrameStats *pStats);
 static void readGpuStats(App *pApp, u32 slotIndex);
-static void updateDebugUi(App *pApp);
+static void beginDebugUi(App *pApp);
+static void buildDebugUi(App *pApp);
+static ShadowUiInput buildShadowUiInput(const App &app);
+static glm::vec3 getSunDirection(const App &app);
+static void applyShadowSettings(App *pApp);
 static DebugUiStats buildDebugUiStats(const App &app, DebugUiPassTime *pPassTimes);
 static void updatePaceMode(App *pApp);
 static void setPaceMode(App *pApp, FramePaceMode mode);
@@ -493,6 +501,7 @@ static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders)
     result.sunShadow.depthMesh = shaders.stages[15];
     result.sunShadow.maskedMesh = shaders.stages[16];
     result.sunShadow.maskedFragment = shaders.stages[17];
+    result.shadowProbe = shaders.stages[18];
     return result;
 }
 
@@ -557,6 +566,7 @@ static void readGpuStats(App *pApp, u32 slotIndex)
 {
     FrameStats *pStats = &pApp->stats;
     pStats->counters = meshPassReadCounters(&pApp->meshPass, slotIndex);
+    pApp->shadowProbe = shadowProbeRead(&pApp->meshPass.shadowProbe, slotIndex);
 
     FramePassTimes gpuTimes{};
     if (framePassReadTimes(pApp->pDevice, slotIndex, &gpuTimes))
@@ -566,13 +576,19 @@ static void readGpuStats(App *pApp, u32 slotIndex)
     gfxResetTimestamps(pApp->pDevice, slotIndex);
 }
 
-// Runs before the rest of the frame update, so that changed settings and pointer capture apply immediately.
-static void updateDebugUi(App *pApp)
+// Runs before the camera moves, which must not react to a pointer that is over the UI.
+static void beginDebugUi(App *pApp)
 {
     const PlatformInputState input = platformGetInputState(&pApp->window);
     if (input.debugUiTogglePressed && pApp->hasDebugUi)
     {
         pApp->debugUi.isVisible = !pApp->debugUi.isVisible;
+    }
+    if (input.shadowProbePressed && pApp->hasDebugUi && pApp->hasScene)
+    {
+        // Results only show in the UI, so a probe without it would seem to do nothing.
+        shadowUiToggleProbe(&pApp->debugUi.shadows);
+        pApp->debugUi.isVisible = true;
     }
 
     DebugUiInput uiInput{};
@@ -585,9 +601,15 @@ static void updateDebugUi(App *pApp)
     uiInput.middleButtonDown = input.middleButtonDown;
     uiInput.rightButtonDown = input.rightButtonDown;
     debugUiBeginFrame(&pApp->debugUi, &uiInput);
+}
 
+// Runs after the camera has moved, so that markers in the scene stay in place.
+static void buildDebugUi(App *pApp)
+{
     DebugUiPassTime passTimes[FramePassCount];
-    const DebugUiStats stats = buildDebugUiStats(*pApp, passTimes);
+    DebugUiStats stats = buildDebugUiStats(*pApp, passTimes);
+    const ShadowUiInput shadowInput = buildShadowUiInput(*pApp);
+    stats.pShadows = pApp->hasScene ? &shadowInput : nullptr;
     DebugUiSettings settings{};
     settings.shadingMode = pApp->shadingMode;
     settings.lodErrorPixels = pApp->lodErrorPixels;
@@ -596,7 +618,12 @@ static void updateDebugUi(App *pApp)
     settings.sunScale = pApp->sunScale;
     settings.exposureStops = pApp->exposureStops;
     settings.isLightCullingEnabled = pApp->isLightCullingEnabled;
-    settings.areShadowsEnabled = pApp->areShadowsEnabled;
+    settings.shadows = pApp->shadowSettings;
+    settings.shadows.haveMapSettingsChanged = false;
+    settings.shadows.isLampRenderRequested = false;
+    settings.shadows.isSunRenderRequested = false;
+    settings.shadows.isLampFocusRequested = false;
+    settings.shadows.hasProbeRequest = false;
     settings.isOcclusionEnabled = pApp->isOcclusionEnabled;
     settings.isCullingFrozen = pApp->isCullingFrozen;
     settings.isTurntableEnabled = !pApp->camera.isUserControlled;
@@ -608,7 +635,8 @@ static void updateDebugUi(App *pApp)
     pApp->sunScale = settings.sunScale;
     pApp->exposureStops = settings.exposureStops;
     pApp->isLightCullingEnabled = settings.isLightCullingEnabled;
-    pApp->areShadowsEnabled = settings.areShadowsEnabled;
+    pApp->shadowSettings = settings.shadows;
+    applyShadowSettings(pApp);
     pApp->isOcclusionEnabled = settings.isOcclusionEnabled;
     pApp->isCullingFrozen = settings.isCullingFrozen;
     pApp->camera.isUserControlled = !settings.isTurntableEnabled;
@@ -619,6 +647,61 @@ static void updateDebugUi(App *pApp)
     if (settings.presentMode != static_cast<u32>(pApp->paceMode))
     {
         setPaceMode(pApp, static_cast<FramePaceMode>(settings.presentMode));
+    }
+}
+
+static ShadowUiInput buildShadowUiInput(const App &app)
+{
+    const OrbitCameraView view = orbitCameraGetView(app.camera, app.cameraLens);
+    ShadowUiInput input{};
+    input.pMeshPass = &app.meshPass;
+    input.pProbeResult = &app.shadowProbe;
+    input.cameraPosition = view.position;
+    input.relativeToClip = view.relativeToClip;
+    input.screenExtent = platformGetNativeWindow(&app.window).extent;
+    input.sunDirection = getSunDirection(app);
+    input.lampRenderNs = app.stats.gpuTimes.passNs[static_cast<u32>(FramePass::LocalShadows)];
+    input.sunRenderNs = app.stats.gpuTimes.passNs[static_cast<u32>(FramePass::SunShadow)];
+    return input;
+}
+
+static glm::vec3 getSunDirection(const App &app)
+{
+    if (!app.shadowSettings.isSunDirectionCustom)
+    {
+        return app.meshPass.sunDirection;
+    }
+    const f32 azimuth = glm::radians(app.shadowSettings.sunAzimuth);
+    const f32 elevation = glm::radians(app.shadowSettings.sunElevation);
+    return glm::vec3(glm::cos(elevation) * glm::sin(azimuth), glm::sin(elevation),
+                     glm::cos(elevation) * glm::cos(azimuth));
+}
+
+static void applyShadowSettings(App *pApp)
+{
+    const ShadowUiSettings &settings = pApp->shadowSettings;
+    MeshPass *pMeshPass = &pApp->meshPass;
+    if (settings.haveMapSettingsChanged || settings.isLampRenderRequested || settings.isSunRenderRequested)
+    {
+        // The maps may be replaced, and frames in flight still use them.
+        waitForSubmittedFrames(pApp);
+        shadowPassSetSettings(&pMeshPass->shadows, &settings.lamps);
+        sunShadowSetSettings(&pMeshPass->sunShadow, &settings.sun);
+    }
+    if (settings.isLampRenderRequested)
+    {
+        shadowPassInvalidate(&pMeshPass->shadows);
+    }
+    if (settings.isSunRenderRequested)
+    {
+        sunShadowInvalidate(&pMeshPass->sunShadow);
+    }
+    if (settings.isLampFocusRequested && (settings.inspectedLight < pMeshPass->lightCount))
+    {
+        const AssetPakLight &light = pMeshPass->pLights[settings.inspectedLight];
+        pApp->camera.target = glm::dvec3(light.position[0], light.position[1], light.position[2]);
+        pApp->camera.zoom = LampFocusZoom;
+        pApp->camera.isUserControlled = true;
     }
 }
 
@@ -718,7 +801,9 @@ static void updateScene(App *pApp)
 
     if (input.shadingModePressed)
     {
-        pApp->shadingMode = (pApp->shadingMode + 1u) % GpuShadingModeCount;
+        // The shadow views have their own menu, and would make this cycle too long.
+        const u32 nextMode = pApp->shadingMode + 1u;
+        pApp->shadingMode = (nextMode < GpuFirstShadowShadingMode) ? nextMode : GpuShadingModeLit;
     }
 }
 
@@ -823,7 +908,8 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
     renderingDesc.colorCount = 1u;
 
     framePassBegin(&recorder, FramePass::DebugUi);
-    gfxBarrier(pCommands, GfxStageBlit, GfxStageRaster);
+    // The inspectors of the debug UI sample shadow maps that may be from this frame.
+    gfxBarrier(pCommands, GfxStageBlit | GfxStageRaster, GfxStageRaster | GfxStageFragment);
     gfxBeginRendering(pCommands, &renderingDesc);
     if (!pApp->hasMesh)
     {
@@ -889,7 +975,11 @@ static void renderMeshes(App *pApp, FramePassRecorder *pRecorder, const GfxRende
     drawDesc.sunScale = pApp->sunScale;
     drawDesc.exposureStops = pApp->exposureStops;
     drawDesc.isLightCullingEnabled = pApp->isLightCullingEnabled;
-    drawDesc.areShadowsEnabled = pApp->areShadowsEnabled;
+    drawDesc.sunDirection = getSunDirection(*pApp);
+    drawDesc.inspectedLight = pApp->shadowSettings.inspectedLight;
+    drawDesc.pProbeRequest = pApp->shadowSettings.hasProbeRequest ? &pApp->shadowSettings.probeRequest : nullptr;
+    drawDesc.areLampShadowsEnabled = pApp->shadowSettings.areLampShadowsEnabled;
+    drawDesc.isSunShadowEnabled = pApp->shadowSettings.isSunShadowEnabled;
     drawDesc.isOcclusionEnabled = pApp->isOcclusionEnabled;
     drawDesc.isCullingFrozen = pApp->isCullingFrozen;
 
@@ -1145,9 +1235,10 @@ int main(int argc, char **ppArgv)
         updateShaderReload(&app);
         updateDebugOverlay(&app);
 #endif
-        updateDebugUi(&app);
+        beginDebugUi(&app);
         updatePaceMode(&app);
         updateScene(&app);
+        buildDebugUi(&app);
 
         bool wasPresented = false;
         result = renderFrame(&app, &wasPresented);

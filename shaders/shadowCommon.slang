@@ -27,9 +27,9 @@ static float getFaceScale(GpuMeshPassParams *pParams)
     return 1.0f - (float(2u * GpuShadowBorderTexels) / float(pParams->shadowFaceSize));
 }
 
-static float getShadowNearPlane(GpuLight light)
+static float getShadowNearPlane(GpuMeshPassParams *pParams, GpuLight light)
 {
-    return light.positionAndRange.w / GpuShadowRangePerNearPlane;
+    return light.positionAndRange.w * pParams->shadowNearPlaneShare;
 }
 
 static uint2 getFaceOrigin(GpuMeshPassParams *pParams, uint lightIndex, uint face)

@@ -1,6 +1,5 @@
 #include "shaders/lightCommon.slang"
-#include "shaders/shadowSample.slang"
-#include "shaders/sunShadowSample.slang"
+#include "shaders/shadowDebug.slang"
 
 // Reconstructs the surface behind a visibility buffer texel and lights it.
 
@@ -238,8 +237,7 @@ static void addSun(GpuMeshPassParams *pParams, Surface surface, inout ReceivedLi
         return;
     }
 
-    bool hasShadows = pParams->sunShadowBda != nullptr;
-    float visibility = hasShadows ? sampleSunShadow(pParams, getShadowReceiver(surface)) : 1.0f;
+    float visibility = evaluateShadow(querySunShadow(pParams, getShadowReceiver(surface)));
     addLight(surface, sunDirection, pParams->sunIlluminance.rgb * visibility, received);
 }
 
@@ -268,7 +266,7 @@ static void addLocalLight(GpuMeshPassParams *pParams, uint lightIndex, Surface s
 
     if ((pParams->flags & GpuMeshPassFlagShadows) != 0u)
     {
-        attenuation *= sampleShadow(pParams, lightIndex, light, getShadowReceiver(surface));
+        attenuation *= evaluateShadow(queryLocalShadow(pParams, lightIndex, light, getShadowReceiver(surface)));
     }
     addLight(surface, lightDirection, light.intensityAndSpotScale.rgb * attenuation, received);
 }
@@ -385,6 +383,12 @@ static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, ui
                    (0.15f + (0.85f * saturate(dot(surface.normal, pParams->sunDirection.xyz))));
         default:
             break;
+    }
+
+    if (pParams->shadingMode >= GpuFirstShadowShadingMode)
+    {
+        opacity = 0.0f; // Transparent surfaces cast no shadows, and would only hide what is behind them.
+        return shadeShadowView(pParams, pixelCenter, getShadowReceiver(surface));
     }
 
     // Glass shows what is behind it, except where it reflects.

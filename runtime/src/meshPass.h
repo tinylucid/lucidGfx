@@ -4,6 +4,7 @@
 #include "runtime/src/framePass.h"
 #include "runtime/src/gfx.h"
 #include "runtime/src/shadowPass.h"
+#include "runtime/src/shadowProbe.h"
 #include "runtime/src/sunShadow.h"
 #include "runtime/src/texturePak.h"
 #include "shared/baseTypes.h"
@@ -54,7 +55,11 @@ struct MeshPassDrawDesc
     f32 sunScale; // Dims the sun and the sky. The exposure follows, down to the brightness of artificial light.
     f32 exposureStops; // On top of that.
     bool isLightCullingEnabled; // Otherwise, every pixel tests all lights, with the same result.
-    bool areShadowsEnabled;
+    glm::vec3 sunDirection; // Towards the sun.
+    u32 inspectedLight; // Shown by the shadow views of local lights.
+    const ShadowProbeRequest *pProbeRequest; // Null without any questions.
+    bool areLampShadowsEnabled;
+    bool isSunShadowEnabled;
     bool isOcclusionEnabled;
     bool isCullingFrozen; // Keeps drawing the clusters of the last frame, wherever the camera goes.
 };
@@ -73,6 +78,7 @@ struct MeshPassShaders
     GfxShaderStage lightCull;
     ShadowPassShaders shadow;
     ShadowPassShaders sunShadow;
+    GfxShaderStage shadowProbe;
 };
 
 struct MeshPassPsos
@@ -151,6 +157,7 @@ struct MeshPass
     TexturePak textures{};
     ShadowPass shadows{};
     SunShadow sunShadow{};
+    ShadowProbe shadowProbe{};
     GfxGpuHeap visibleClusterHeap{};
     GfxGpuHeap retestClusterHeap{};
     GfxGpuHeap cullingStateHeap{};
@@ -167,7 +174,7 @@ struct MeshPass
     AssetPakLight *pLights = nullptr;
     glm::dvec3 sceneCenter{ 0.0 }; // Bounds of a .pak.
     f32 sceneRadius = 0.0f; // 0 without one.
-    glm::vec3 sunDirection{ 0.0f }; // Towards the sun.
+    glm::vec3 sunDirection{ 0.0f }; // Towards the sun, as in the scene.
     glm::vec3 sunIlluminance{ 0.0f };
     MeshPassTotals totals{};
     u32 fileCount = 0u;
@@ -200,7 +207,7 @@ void meshPassDestroy(MeshPass *pPass);
 [[nodiscard]] bool meshPassSetShaders(MeshPass *pPass, const MeshPassShaders *pShaders);
 [[nodiscard]] bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent);
 
-// Records the passes from CullFirst to Transparent and returns the shaded linear color target, ready to be blitted.
+// Records the passes from CullFirst to ShadowProbe and returns the shaded linear color target, ready to be blitted.
 // Call at most once per frame.
 [[nodiscard]] const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorder,
                                                   const MeshPassDrawDesc *pDesc);

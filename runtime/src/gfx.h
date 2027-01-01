@@ -23,8 +23,9 @@ struct GfxGpuHeapOwner;
 
 enum class GfxMemoryType : u32
 {
-    CpuVisible = 0u,
-    GpuOnly = 1u
+    CpuVisible = 0u, // In VRAM and write-combined: fast to write, but very slow to read.
+    GpuOnly = 1u,
+    CpuCached = 2u // In system memory, to read results of the GPU. Copy to it instead of writing from shaders.
 };
 
 struct GfxGpuHeap

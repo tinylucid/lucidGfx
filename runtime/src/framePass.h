@@ -19,9 +19,10 @@ enum class FramePass : u32
     LightCull = 7u,
     Shade = 8u,
     Transparent = 9u,
-    Blit = 10u,
-    DebugUi = 11u,
-    Count = 12u
+    ShadowProbe = 10u,
+    Blit = 11u,
+    DebugUi = 12u,
+    Count = 13u
 };
 
 constexpr u32 FramePassCount = static_cast<u32>(FramePass::Count);
