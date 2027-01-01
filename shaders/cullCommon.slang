@@ -1,5 +1,37 @@
 #include "shaders/meshCommon.slang"
 
+struct LodView
+{
+    float3 position; // Camera-relative.
+    float nearPlaneDistance;
+    float errorPerDistance; // Largest LOD error to accept at distance 1, in world units.
+};
+
+// True if the simplified version of the group looks the same as the group itself, within the pixel error threshold.
+// Two clusters that depend on the same group must get the same answer, hence precise.
+static bool isSimplifiedGroupAccurate(LodView view, GpuLodGroup group, float3x4 localToRelative, float scale)
+{
+    float3 localCenter = float3(group.boundsCenterX, group.boundsCenterY, group.boundsCenterZ);
+    precise float3 center = mul(localToRelative, float4(localCenter, 1.0f));
+    precise float distance = max(length(center - view.position) - (group.boundsRadius * scale), view.nearPlaneDistance);
+    // In mesh units: scaling the error instead would overflow for groups without a simplified version.
+    precise float acceptedError = (distance * view.errorPerDistance) / scale;
+    return group.error <= acceptedError;
+}
+
+// Draws a cluster if simplifying it further would be visible, but simplifying the finer group it came from was not.
+static bool isLodSelected(LodView view, GpuMeshData mesh, GpuClusterLod clusterLod, float3x4 localToRelative,
+                          float scale)
+{
+    if (isSimplifiedGroupAccurate(view, mesh.lodGroupsBda[clusterLod.groupIndex], localToRelative, scale))
+    {
+        return false;
+    }
+    return (clusterLod.refinedGroupIndex == GpuInvalidLodGroup) ||
+           isSimplifiedGroupAccurate(view, mesh.lodGroupsBda[clusterLod.refinedGroupIndex], localToRelative,
+                                     scale);
+}
+
 static bool isInsideFrustum(GpuMeshPassParams *pParams, float3 center, float radius)
 {
     bool isInside = true;

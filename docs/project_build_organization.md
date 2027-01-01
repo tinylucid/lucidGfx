@@ -26,7 +26,7 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 ├── shaders/                    # .slang sources & shared .slang headers (tracked in git)
 ├── runtime/                    # Vulkan 1.4 engine (strict cpp_coding_specification, zero STL/kitchen deps)
 │   ├── CMakeLists.txt
-│   └── src/                    # arena*, gfx*, platform*, framePass*, meshPass*, orbitCamera*, texturePak*, debugUi*, debugOverlay*, stringUtil* modules; io* (Phase 3)
+│   └── src/                    # arena*, gfx*, platform*, framePass*, meshPass*, orbitCamera*, shadowPass*, texturePak*, debugUi*, debugOverlay*, stringUtil* modules; io* (Phase 3)
 ├── kitchen/                    # Offline asset manager & modular CLI cookers
 │   ├── CMakeLists.txt
 │   ├── common/                 # Binary blob writer, depfile emitter, xxHash3/BLAKE3

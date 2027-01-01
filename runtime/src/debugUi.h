@@ -70,6 +70,7 @@ struct DebugUiSettings
     f32 sunScale;
     f32 exposureStops;
     bool isLightCullingEnabled;
+    bool areShadowsEnabled;
     bool isOcclusionEnabled;
     bool isCullingFrozen;
     bool isTurntableEnabled;

@@ -58,8 +58,9 @@ enum class GfxFormat : u32
     R32Float = 7u,
     Bc7Unorm = 8u,
     Bc7Srgb = 9u,
-    Undefined = 10u,
-    Count = 11u
+    D16Unorm = 10u,
+    Undefined = 11u,
+    Count = 12u
 };
 
 enum class GfxLoadOp : u32
@@ -130,7 +131,8 @@ enum GfxStage : u32
 enum class GfxSampler : u32
 {
     AnisotropicRepeat = 0u,
-    Count = 1u
+    PointClamp = 1u,
+    Count = 2u
 };
 
 struct GfxTextureDesc
@@ -250,7 +252,7 @@ struct GfxDepthAttachment
 struct GfxRenderingDesc
 {
     const GfxColorAttachment *pColors;
-    u32 colorCount;
+    u32 colorCount; // 0 to draw only depth.
     const GfxDepthAttachment *pDepth; // Null when no depth buffer is used.
 };
 

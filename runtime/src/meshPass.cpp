@@ -55,7 +55,8 @@ static void destroyTargets(MeshPass *pPass);
 static bool createDepthPyramid(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent);
 static bool createLightMasks(MeshPass *pPass, glm::uvec2 extent);
 static u32 getLightClusterCount(glm::uvec2 extent);
-static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u32 frameSlot, bool usesPyramid);
+static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u32 frameSlot, bool usesPyramid,
+                                bool hasShadows);
 static void writePyramidParams(const MeshPass &pass, const GfxGpuHeap &frameHeap, FrameConstants *pConstants);
 static GpuCullingState makeInitialCullingState(const MeshPass &pass);
 static GpuOcclusionView makeOcclusionView(const glm::mat4 &relativeToClip);
@@ -94,7 +95,8 @@ bool meshPassCreate(GfxDevice *pDevice, Arena *pArena, const MeshPassShaders *pS
     }
 
     pOutPass->pDevice = pDevice;
-    bool ok = createPsos(pDevice, *pShaders, &pOutPass->psos);
+    bool ok = createPsos(pDevice, *pShaders, &pOutPass->psos) &&
+              shadowPassCreate(pDevice, &pShaders->shadow, &pOutPass->shadows);
 
     pOutPass->pMeshes = static_cast<MeshPassMesh*>(arenaAlloc(pArena, sizeof(MeshPassMesh) * MeshPassMaxMeshes,
                                                               alignof(MeshPassMesh)));
@@ -205,6 +207,7 @@ void meshPassDestroy(MeshPass *pPass)
     }
 
     destroyTargets(pPass);
+    shadowPassDestroy(&pPass->shadows);
     for (u32 i = 0u; i < MeshPassMaxFiles; i += 1u)
     {
         gfxDestroyGpuHeap(&pPass->geometryHeaps[i]);
@@ -417,6 +420,9 @@ static bool readPakInstances(const MeshPass &pass, const u8 *pFileBytes, const A
 
         const AssetPakMaterial material = pMaterials[source.materialIndex];
         const bool isDoubleSided = (material.flags & AssetMaterialFlagDoubleSided) != 0u;
+        // Bulbs would enclose the light they stand for.
+        const bool isEmissive = (material.emissive[0] > 0.0f) || (material.emissive[1] > 0.0f) ||
+                                (material.emissive[2] > 0.0f);
         MeshPassInstance instance{};
         instance.position = glm::dvec3(source.position[0], source.position[1], source.position[2]);
         instance.rotation = glm::mat3_cast(glm::quat(source.rotation[3], source.rotation[0], source.rotation[1],
@@ -425,6 +431,7 @@ static bool readPakInstances(const MeshPass &pass, const u8 *pFileBytes, const A
         instance.meshIndex = firstMesh + source.meshIndex;
         instance.materialIndex = source.materialIndex;
         instance.flags = isDoubleSided ? GpuInstanceFlagDoubleSided : 0u;
+        instance.flags |= isEmissive ? GpuInstanceFlagNoShadow : 0u;
         instance.cullBin = chooseCullBin(pass.textures, material);
         pOutInstances[i] = instance;
     }
@@ -656,6 +663,16 @@ bool meshPassSetInstances(MeshPass *pPass, const MeshPassInstance *pInstances, u
     pPass->totals = totals;
     pPass->instanceCount = instanceCount;
     pPass->cullTaskCount = taskCount;
+
+    ShadowPassSceneDesc shadowDesc{};
+    shadowDesc.lightCount = pPass->lightCount;
+    shadowDesc.cullTaskCount = taskCount;
+    shadowDesc.binClusterCounts[GpuCullBinOpaque] = binClusterCounts[GpuCullBinOpaque];
+    shadowDesc.binClusterCounts[GpuCullBinMasked] = binClusterCounts[GpuCullBinMasked];
+    if (!shadowPassSetScene(&pPass->shadows, &shadowDesc))
+    {
+        platformLogError("Not enough memory for shadows.");
+    }
     return true;
 }
 
@@ -669,6 +686,11 @@ bool meshPassSetShaders(MeshPass *pPass, const MeshPassShaders *pShaders)
     MeshPassPsos newPsos{};
     if (!createPsos(pPass->pDevice, *pShaders, &newPsos))
     {
+        return false;
+    }
+    if (!shadowPassSetShaders(&pPass->shadows, &pShaders->shadow))
+    {
+        destroyPsos(&newPsos);
         return false;
     }
 
@@ -793,7 +815,8 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
     const u32 slot = pRecorder->frameSlot;
     const u64 stateOffset = offsetof(FrameConstants, cullingState);
     GfxCommandBuffer *pCommands = pRecorder->pCommands;
-    writeFrameConstants(pPass, *pDesc, slot, usesPyramid);
+    const bool hasShadows = pDesc->areShadowsEnabled && shadowPassPrepare(&pPass->shadows, pCommands);
+    writeFrameConstants(pPass, *pDesc, slot, usesPyramid, hasShadows);
 
     if (!isFrozen)
     {
@@ -832,6 +855,13 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
         framePassEnd(pRecorder);
     }
 
+    if (hasShadows && !pPass->shadows.isValid)
+    {
+        framePassBegin(pRecorder, FramePass::LocalShadows);
+        shadowPassRender(&pPass->shadows, pCommands, getParamsAddress(*pPass, slot, 0u));
+        framePassEnd(pRecorder);
+    }
+
     if (pDesc->isLightCullingEnabled && (pPass->lightCount > 0u))
     {
         // Needs no barrier, as it only reads what the host has written.
@@ -866,7 +896,8 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
 }
 
 // The frame heap is write-combined, so it is only written: reading anything back stalls for microseconds.
-static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u32 frameSlot, bool usesPyramid)
+static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u32 frameSlot, bool usesPyramid,
+                                bool hasShadows)
 {
     const GfxGpuHeap &frameHeap = pPass->frameHeaps[frameSlot];
     FrameConstants *pConstants = asFrameConstants(frameHeap.pCpu);
@@ -890,6 +921,14 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u
     params.materialsBda = pPass->materialHeap.gpuAddress;
     writeViewParams(*pPass, desc, &params);
     writeLightParams(*pPass, desc, frameHeap, pConstants, &params);
+    if (hasShadows)
+    {
+        params.flags |= GpuMeshPassFlagShadows;
+        params.shadowTextureIndex = gfxGetSampledIndex(pPass->shadows.pAtlas);
+        params.shadowFaceSize = pPass->shadows.faceSize;
+        params.shadowAtlasWidth = pPass->shadows.atlasExtent.x;
+        params.shadowAtlasHeight = pPass->shadows.atlasExtent.y;
+    }
 
     if (usesPyramid)
     {

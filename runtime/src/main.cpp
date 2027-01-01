@@ -81,7 +81,7 @@ static constexpr const char *ShaderDirs[] =
 #endif
 };
 
-static constexpr u32 MaxShadersPerSet = 10u;
+static constexpr u32 MaxShadersPerSet = 14u;
 
 enum class ShaderSet : u32
 {
@@ -106,7 +106,8 @@ static constexpr ShaderSetInfo ShaderSetLut[static_cast<u32>(ShaderSet::Count)] 
     { "meshPass", { "clusterCull.comp.shdr", "clusterRetest.comp.shdr", "depthPyramid.comp.shdr",
                     "visibility.mesh.shdr", "visibility.frag.shdr", "visibilityMasked.mesh.shdr",
                     "visibilityMasked.frag.shdr", "visibilityShade.comp.shdr", "transparent.frag.shdr",
-                    "lightCull.comp.shdr" }, 10u },
+                    "lightCull.comp.shdr", "shadowCull.comp.shdr", "shadowDepth.mesh.shdr",
+                    "shadowMasked.mesh.shdr", "shadowMasked.frag.shdr" }, 14u },
     { "debugText", { "debugText.vert.shdr", "debugText.frag.shdr" }, 2u },
     { "debugUi", { "debugUi.vert.shdr", "debugUi.frag.shdr" }, 2u }
 };
@@ -175,6 +176,7 @@ struct App
     f32 sunScale = 1.0f;
     f32 exposureStops = 0.0f;
     bool isLightCullingEnabled = true;
+    bool areShadowsEnabled = true;
     bool isOcclusionEnabled = true;
     bool isCullingFrozen = false;
     u64 lastSceneUpdateNs = 0u;
@@ -482,6 +484,10 @@ static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders)
     result.visibilityShade = shaders.stages[7];
     result.transparentFragment = shaders.stages[8];
     result.lightCull = shaders.stages[9];
+    result.shadow.cull = shaders.stages[10];
+    result.shadow.depthMesh = shaders.stages[11];
+    result.shadow.maskedMesh = shaders.stages[12];
+    result.shadow.maskedFragment = shaders.stages[13];
     return result;
 }
 
@@ -585,6 +591,7 @@ static void updateDebugUi(App *pApp)
     settings.sunScale = pApp->sunScale;
     settings.exposureStops = pApp->exposureStops;
     settings.isLightCullingEnabled = pApp->isLightCullingEnabled;
+    settings.areShadowsEnabled = pApp->areShadowsEnabled;
     settings.isOcclusionEnabled = pApp->isOcclusionEnabled;
     settings.isCullingFrozen = pApp->isCullingFrozen;
     settings.isTurntableEnabled = !pApp->camera.isUserControlled;
@@ -596,6 +603,7 @@ static void updateDebugUi(App *pApp)
     pApp->sunScale = settings.sunScale;
     pApp->exposureStops = settings.exposureStops;
     pApp->isLightCullingEnabled = settings.isLightCullingEnabled;
+    pApp->areShadowsEnabled = settings.areShadowsEnabled;
     pApp->isOcclusionEnabled = settings.isOcclusionEnabled;
     pApp->isCullingFrozen = settings.isCullingFrozen;
     pApp->camera.isUserControlled = !settings.isTurntableEnabled;
@@ -876,6 +884,7 @@ static void renderMeshes(App *pApp, FramePassRecorder *pRecorder, const GfxRende
     drawDesc.sunScale = pApp->sunScale;
     drawDesc.exposureStops = pApp->exposureStops;
     drawDesc.isLightCullingEnabled = pApp->isLightCullingEnabled;
+    drawDesc.areShadowsEnabled = pApp->areShadowsEnabled;
     drawDesc.isOcclusionEnabled = pApp->isOcclusionEnabled;
     drawDesc.isCullingFrozen = pApp->isCullingFrozen;
 

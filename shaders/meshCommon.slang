@@ -1,3 +1,5 @@
+#pragma once
+
 #include "shared/gpuAbi.h"
 
 static float3x4 loadLocalToRelative(GpuInstanceData instance)

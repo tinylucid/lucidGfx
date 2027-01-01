@@ -1,31 +1,5 @@
 #include "shaders/cullCommon.slang"
 
-// True if the simplified version of the group looks the same as the group itself, within the pixel error threshold.
-// Two clusters that depend on the same group must get the same answer, hence precise.
-static bool isSimplifiedGroupAccurate(GpuMeshPassParams *pParams, GpuLodGroup group, float3x4 localToRelative,
-                                      float scale)
-{
-    float3 localCenter = float3(group.boundsCenterX, group.boundsCenterY, group.boundsCenterZ);
-    precise float3 center = mul(localToRelative, float4(localCenter, 1.0f));
-    precise float distance = max(length(center) - (group.boundsRadius * scale), pParams->nearPlaneDistance);
-    // In mesh units: scaling the error instead would overflow for groups without a simplified version.
-    precise float acceptedError = (distance * pParams->lodErrorPerDistance) / scale;
-    return group.error <= acceptedError;
-}
-
-// Draws a cluster if simplifying it further would be visible, but simplifying the finer group it came from was not.
-static bool isLodSelected(GpuMeshPassParams *pParams, GpuMeshData mesh, GpuClusterLod clusterLod,
-                          float3x4 localToRelative, float scale)
-{
-    if (isSimplifiedGroupAccurate(pParams, mesh.lodGroupsBda[clusterLod.groupIndex], localToRelative, scale))
-    {
-        return false;
-    }
-    return (clusterLod.refinedGroupIndex == GpuInvalidLodGroup) ||
-           isSimplifiedGroupAccurate(pParams, mesh.lodGroupsBda[clusterLod.refinedGroupIndex], localToRelative,
-                                     scale);
-}
-
 // The camera is the origin of camera-relative space, so center is also the vector from the camera to the cluster.
 static bool isBackfacing(float3 center, float radius, float3 coneAxis, float coneCutoff)
 {
@@ -48,12 +22,17 @@ void cullMain(uint taskIndex : SV_GroupID, uint threadIndex : SV_GroupThreadID, 
         return;
     }
 
+    LodView lodView;
+    lodView.position = float3(0.0f);
+    lodView.nearPlaneDistance = pParams->nearPlaneDistance;
+    lodView.errorPerDistance = pParams->lodErrorPerDistance;
+
     bool isVisible = false;
     bool needsRetest = false;
     uint triangleCount = 0u;
     uint meshletIndex = task.firstMeshlet + threadIndex;
     if ((threadIndex < task.meshletCount) &&
-        isLodSelected(pParams, mesh, mesh.clusterLodsBda[meshletIndex], localToRelative, instance.scale))
+        isLodSelected(lodView, mesh, mesh.clusterLodsBda[meshletIndex], localToRelative, instance.scale))
     {
         GpuMeshlet meshlet = mesh.meshletsBda[meshletIndex];
         float4 localCone = unpackSnorm4x8ToFloat(meshlet.coneAxisAndCutoff);

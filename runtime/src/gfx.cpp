@@ -51,6 +51,7 @@ static constexpr VkFormat FormatLut[static_cast<u32>(GfxFormat::Count)] =
     VK_FORMAT_R32_SFLOAT,
     VK_FORMAT_BC7_UNORM_BLOCK,
     VK_FORMAT_BC7_SRGB_BLOCK,
+    VK_FORMAT_D16_UNORM,
     VK_FORMAT_UNDEFINED
 };
 
@@ -936,6 +937,11 @@ static void setDefaultGraphicsDynamicState(VkCommandBuffer hCmd, glm::uvec2 exte
 
     vkCmdSetVertexInputEXT(hCmd, 0u, nullptr, 0u, nullptr);
 
+    if (colorCount == 0u)
+    {
+        return;
+    }
+
     VkBool32 blendEnables[MaxColorAttachments];
     VkColorComponentFlags writeMasks[MaxColorAttachments];
     VkColorBlendEquationEXT blendEquations[MaxColorAttachments];
@@ -999,23 +1005,35 @@ static bool createSamplerHeap(GfxDevice *pDevice, const VkPhysicalDeviceDescript
         return false;
     }
 
-    VkSamplerCreateInfo samplerInfo{};
-    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    samplerInfo.magFilter = VK_FILTER_LINEAR;
-    samplerInfo.minFilter = VK_FILTER_LINEAR;
-    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    samplerInfo.anisotropyEnable = VK_TRUE;
-    samplerInfo.maxAnisotropy = MaxAnisotropy;
-    samplerInfo.maxLod = VK_LOD_CLAMP_NONE;
+    VkSamplerCreateInfo samplerInfos[SamplerCount]{};
+    VkSamplerCreateInfo *pAnisotropic = &samplerInfos[static_cast<u32>(GfxSampler::AnisotropicRepeat)];
+    pAnisotropic->magFilter = VK_FILTER_LINEAR;
+    pAnisotropic->minFilter = VK_FILTER_LINEAR;
+    pAnisotropic->mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    pAnisotropic->addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    pAnisotropic->addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    pAnisotropic->addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    pAnisotropic->anisotropyEnable = VK_TRUE;
+    pAnisotropic->maxAnisotropy = MaxAnisotropy;
+    pAnisotropic->maxLod = VK_LOD_CLAMP_NONE;
 
-    VkHostAddressRangeEXT range{};
-    range.address = pDevice->samplerHeap.pCpu +
-                    (static_cast<u32>(GfxSampler::AnisotropicRepeat) * pDevice->samplerStrideBytes);
-    range.size = static_cast<usize>(pDevice->samplerStrideBytes);
-    return vkWriteSamplerDescriptorsEXT(pDevice->hDevice, 1u, &samplerInfo, &range) == VK_SUCCESS;
+    VkSamplerCreateInfo *pPoint = &samplerInfos[static_cast<u32>(GfxSampler::PointClamp)];
+    pPoint->magFilter = VK_FILTER_NEAREST;
+    pPoint->minFilter = VK_FILTER_NEAREST;
+    pPoint->mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    pPoint->addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    pPoint->addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    pPoint->addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    pPoint->maxLod = VK_LOD_CLAMP_NONE;
+
+    VkHostAddressRangeEXT ranges[SamplerCount]{};
+    for (u32 i = 0u; i < SamplerCount; i += 1u)
+    {
+        samplerInfos[i].sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        ranges[i].address = pDevice->samplerHeap.pCpu + (i * pDevice->samplerStrideBytes);
+        ranges[i].size = static_cast<usize>(pDevice->samplerStrideBytes);
+    }
+    return vkWriteSamplerDescriptorsEXT(pDevice->hDevice, SamplerCount, samplerInfos, ranges) == VK_SUCCESS;
 }
 
 GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
@@ -1366,6 +1384,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     features2.features.samplerAnisotropy = VK_TRUE;
     features2.features.textureCompressionBC = VK_TRUE;
     features2.features.geometryShader = VK_TRUE; // Required to read SV_PrimitiveID in fragment shaders.
+    features2.features.shaderClipDistance = VK_TRUE;
     features2.features.shaderStorageImageExtendedFormats = VK_TRUE;
     features2.features.shaderStorageImageReadWithoutFormat = VK_TRUE;
     features2.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
@@ -1880,14 +1899,13 @@ GfxRenderView *gfxCreateTexture(GfxDevice *pDevice, GfxCommandBuffer *pCommands,
         return nullptr;
     }
 
+    const bool isDepth = (pDesc->format == GfxFormat::D32Float) || (pDesc->format == GfxFormat::D16Unorm);
     VkImageViewCreateInfo viewInfo{};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = pTexture->hImage;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
     viewInfo.format = imageInfo.format;
-    viewInfo.subresourceRange.aspectMask = (pDesc->format == GfxFormat::D32Float)
-        ? VK_IMAGE_ASPECT_DEPTH_BIT
-        : VK_IMAGE_ASPECT_COLOR_BIT;
+    viewInfo.subresourceRange.aspectMask = isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     viewInfo.subresourceRange.levelCount = 1u;
     viewInfo.subresourceRange.layerCount = 1u;
 
@@ -2698,14 +2716,15 @@ GfxResult gfxSubmitAndPresent(GfxDevice *pDevice, const GfxSubmitDesc *pDesc, bo
 
 void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDesc)
 {
-    if ((pCommands == nullptr) || (pDesc == nullptr) || (pDesc->colorCount == 0u) || (pDesc->pColors == nullptr))
+    if ((pCommands == nullptr) || (pDesc == nullptr) || ((pDesc->colorCount == 0u) && (pDesc->pDepth == nullptr)) ||
+        ((pDesc->colorCount > 0u) && (pDesc->pColors == nullptr)))
     {
         return;
     }
 
     const u32 count = (pDesc->colorCount > MaxColorAttachments) ? MaxColorAttachments : pDesc->colorCount;
     VkRenderingAttachmentInfo colorAttachments[MaxColorAttachments];
-    glm::uvec2 renderExtent{ 0u, 0u };
+    glm::uvec2 renderExtent = (count == 0u) ? pDesc->pDepth->pRenderView->extent : glm::uvec2(0u);
 
     for (u32 i = 0u; i < count; i += 1u)
     {

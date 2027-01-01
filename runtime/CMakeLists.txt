@@ -106,6 +106,7 @@ add_executable(lucid_runtime
     src/framePass.cpp
     src/meshPass.cpp
     src/orbitCamera.cpp
+    src/shadowPass.cpp
     src/stringUtil.cpp
     src/texturePak.cpp
     "${INTER_HEADER}"

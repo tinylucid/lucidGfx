@@ -1,4 +1,5 @@
 #include "shaders/lightCommon.slang"
+#include "shaders/shadowSample.slang"
 
 // Reconstructs the surface behind a visibility buffer texel and lights it.
 
@@ -18,6 +19,7 @@ struct Surface
     float3 emissive;
     float transmission;
     float3 normal;
+    float3 triangleNormal; // On the side of the camera.
     float3 toCamera;
     float3 position; // Camera-relative.
 };
@@ -164,6 +166,9 @@ static Surface loadSurface(GpuMeshPassParams *pParams, float2 pixelCenter, uint 
     surface.transmission = material.transmission;
     surface.normal = normal;
     surface.toCamera = -normalize(rayDirection);
+    surface.triangleNormal = normalize(cross(vertices[1].position - vertices[0].position,
+                                             vertices[2].position - vertices[0].position));
+    surface.triangleNormal *= (dot(surface.triangleNormal, rayDirection) > 0.0f) ? -1.0f : 1.0f;
     surface.position = (vertices[0].position * barycentrics.x) + (vertices[1].position * barycentrics.y) +
                        (vertices[2].position * barycentrics.z);
     return surface;
@@ -217,8 +222,9 @@ static void addLight(Surface surface, float3 lightDirection, float3 illuminance,
 }
 
 // Attenuation as defined by KHR_lights_punctual.
-static void addLocalLight(Surface surface, GpuLight light, inout ReceivedLight received)
+static void addLocalLight(GpuMeshPassParams *pParams, uint lightIndex, Surface surface, inout ReceivedLight received)
 {
+    GpuLight light = pParams->lightsBda[lightIndex];
     float3 toLight = light.positionAndRange.xyz - surface.position;
     float distance2 = dot(toLight, toLight);
     float range2 = light.positionAndRange.w * light.positionAndRange.w;
@@ -233,6 +239,18 @@ static void addLocalLight(Surface surface, GpuLight light, inout ReceivedLight r
                                  light.intensityAndSpotScale.w) + light.directionAndSpotOffset.w);
     float attenuation = ((1.0f - (rangeRatio2 * rangeRatio2)) * spotFactor * spotFactor) /
                         max(distance2, MinLightDistance2);
+    if ((attenuation <= 0.0f) || (dot(surface.normal, lightDirection) <= 0.0f))
+    {
+        return;
+    }
+
+    if ((pParams->flags & GpuMeshPassFlagShadows) != 0u)
+    {
+        ShadowReceiver receiver;
+        receiver.position = surface.position;
+        receiver.normal = surface.triangleNormal;
+        attenuation *= sampleShadow(pParams, lightIndex, light, receiver);
+    }
     addLight(surface, lightDirection, light.intensityAndSpotScale.rgb * attenuation, received);
 }
 
@@ -242,7 +260,7 @@ static void addLocalLights(GpuMeshPassParams *pParams, uint2 pixel, Surface surf
     {
         for (uint i = 0u; i < pParams->lightCount; i++)
         {
-            addLocalLight(surface, pParams->lightsBda[i], received);
+            addLocalLight(pParams, i, surface, received);
         }
         return;
     }
@@ -254,7 +272,7 @@ static void addLocalLights(GpuMeshPassParams *pParams, uint2 pixel, Surface surf
         uint mask = pParams->lightMasksBda[(clusterIndex * wordCount) + word];
         while (mask != 0u)
         {
-            addLocalLight(surface, pParams->lightsBda[(word * 32u) + firstbitlow(mask)], received);
+            addLocalLight(pParams, (word * 32u) + firstbitlow(mask), surface, received);
             mask &= mask - 1u;
         }
     }

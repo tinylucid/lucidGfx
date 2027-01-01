@@ -746,6 +746,8 @@ static void buildLighting(const DebugUiStats &stats, DebugUiSettings *pSettings)
         beginRow("");
         ImGui::Checkbox("Clusters", &pSettings->isLightCullingEnabled);
         ImGui::SetItemTooltip("Without them, every pixel tests all lights. The image must stay the same.");
+        beginRow("");
+        ImGui::Checkbox("Shadows", &pSettings->areShadowsEnabled);
     }
     endPanel();
 }

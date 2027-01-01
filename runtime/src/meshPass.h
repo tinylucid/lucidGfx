@@ -3,6 +3,7 @@
 #include "runtime/src/arena.h"
 #include "runtime/src/framePass.h"
 #include "runtime/src/gfx.h"
+#include "runtime/src/shadowPass.h"
 #include "runtime/src/texturePak.h"
 #include "shared/baseTypes.h"
 #include "shared/gpuAbi.h"
@@ -52,6 +53,7 @@ struct MeshPassDrawDesc
     f32 sunScale; // Dims the sun and the sky. The exposure follows, down to the brightness of artificial light.
     f32 exposureStops; // On top of that.
     bool isLightCullingEnabled; // Otherwise, every pixel tests all lights, with the same result.
+    bool areShadowsEnabled;
     bool isOcclusionEnabled;
     bool isCullingFrozen; // Keeps drawing the clusters of the last frame, wherever the camera goes.
 };
@@ -68,6 +70,7 @@ struct MeshPassShaders
     GfxShaderStage visibilityShade;
     GfxShaderStage transparentFragment;
     GfxShaderStage lightCull;
+    ShadowPassShaders shadow;
 };
 
 struct MeshPassPsos
@@ -123,9 +126,10 @@ struct MeshPassPyramidView
 //   3. A pyramid of the farthest depths is built.
 //   4. The retest list is tested against it, and what is visible after all is appended to the first list.
 //   5. More indirect draws add those clusters.
-//   6. The view is divided into light clusters, and each one gets a bit mask of the lights that reach it.
-//   7. A compute pass shades every pixel from the ids, with the lights of its light cluster.
-//   8. Transparent clusters are blended over the image, in no particular order.
+//   6. The first frame of a scene also renders the shadow maps of its lights, which are kept from then on.
+//   7. The view is divided into light clusters, and each one gets a bit mask of the lights that reach it.
+//   8. A compute pass shades every pixel from the ids, with the lights of its light cluster.
+//   9. Transparent clusters are blended over the image, in no particular order.
 // The next frame reuses the pyramid. It lacks the clusters of step 5, which were too few in the Bistro to pay for a
 // rebuild. Heavier scenes may change that.
 struct MeshPass
@@ -142,6 +146,7 @@ struct MeshPass
     GfxGpuHeap cullTaskHeap{};
     GfxGpuHeap materialHeap{};
     TexturePak textures{};
+    ShadowPass shadows{};
     GfxGpuHeap visibleClusterHeap{};
     GfxGpuHeap retestClusterHeap{};
     GfxGpuHeap cullingStateHeap{};
@@ -179,8 +184,9 @@ void meshPassDestroy(MeshPass *pPass);
 [[nodiscard]] bool meshPassAddScene(MeshPass *pPass, Arena *pArena, const char *pPakPath, const char *pTexturePakPath,
                                     MeshPassInstance *pOutInstances, u32 *pOutInstanceCount,
                                     MeshPassScene *pOutScene);
-// Prepares culling for a set of instances. Their transforms may change every frame, but nothing else. The GPU must have
-// finished all frames that used the pass.
+// Prepares culling for a set of instances. Their transforms may change every frame, but nothing else. The shadows of
+// local lights do not follow such changes until the next call. The GPU must have finished all frames that used the
+// pass.
 [[nodiscard]] bool meshPassSetInstances(MeshPass *pPass, const MeshPassInstance *pInstances, u32 instanceCount);
 
 // The GPU must have finished all frames that used the pass before either of these calls.
