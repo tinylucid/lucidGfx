@@ -6,6 +6,7 @@
 
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 
 
 constexpr u32 AmbientOcclusionFrameSlots = 2u;
@@ -21,6 +22,7 @@ struct AmbientOcclusionSettings
 {
     bool isEnabled = true;
     AmbientOcclusionQuality quality = AmbientOcclusionQuality::Samples16;
+    bool hasHistory = true; // Blends with earlier frames. Without, the occlusion flickers in motion.
     f32 radius = 2.0f; // In meters. Anything farther away does not occlude.
 };
 
@@ -40,8 +42,8 @@ struct AmbientOcclusionPsos
     GfxPso *pUpsample;
 };
 
-// How much of the sky each pixel sees, from the depth and the normals on screen. Without any history: the noise
-// repeats every 16x16 texels, and averaging as many removes it.
+// How much of the sky each pixel sees, from the depth and the normals on screen. The noise repeats every 16x16
+// texels. Averaging as many removes most of it, and a history of its own the rest.
 struct AmbientOcclusion
 {
     DISALLOW_COPY_AND_MOVE(AmbientOcclusion);
@@ -54,17 +56,24 @@ struct AmbientOcclusion
     GfxGpuHeap occluderTableHeap{};
     GfxRenderView *pNormals = nullptr;
     GfxRenderView *pSurfaces = nullptr; // Linear depth and coarse normals, with mips.
-    GfxRenderView *pTraced = nullptr; // At half the resolution, like the next one.
-    GfxRenderView *pFiltered = nullptr;
+    GfxRenderView *pTraced = nullptr; // At half the resolution, like the results.
+    GfxRenderView *pResults[2]{}; // Of the last two frames.
     GfxRenderView *pOutput = nullptr;
     glm::uvec2 extent{ 0u };
     u32 surfaceMipCount = 0u;
+
+    u32 resultIndex = 0u; // Of the last frame.
+    u32 frameIndex = 0u;
+    bool isHistoryValid = false;
+    glm::mat4 previousRelativeToClip{ 1.0f };
+    glm::dvec3 previousCameraPosition{ 0.0 };
 };
 
 struct AmbientOcclusionDrawDesc
 {
     AmbientOcclusionSettings settings;
     glm::mat4 relativeToClip;
+    glm::dvec3 cameraPosition;
     u64 meshPassParamsAddress; // GpuMeshPassParams of this frame.
     const GfxRenderView *pVisibility;
     const GfxRenderView *pDepth;
@@ -80,6 +89,7 @@ void ambientOcclusionDestroy(AmbientOcclusion *pOcclusion);
                                           glm::uvec2 extent);
 void ambientOcclusionDestroyTargets(AmbientOcclusion *pOcclusion);
 
-// Waits for the visibility buffer and the depth, and writes pOutput.
+// Waits for the visibility buffer and the depth, and writes pOutput. Frames that skip this must discard the history.
 void ambientOcclusionRecord(AmbientOcclusion *pOcclusion, GfxCommandBuffer *pCommands, u32 frameSlot,
                             const AmbientOcclusionDrawDesc *pDesc);
+void ambientOcclusionDiscardHistory(AmbientOcclusion *pOcclusion);

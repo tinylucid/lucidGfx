@@ -581,6 +581,9 @@ static void buildOcclusionTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSe
     uiCombo("Quality", "Per pixel, at half the resolution. Fewer are faster, but miss small details.",
             OcclusionQualityNames, ARRAY_COUNT(OcclusionQualityNames), &quality);
     pOcclusion->quality = static_cast<AmbientOcclusionQuality>(quality);
+    uiCheckbox("History", "Blends with earlier frames, which stops the flicker in motion.\n"
+               "The image itself has no history.",
+               "Enabled##history", &pOcclusion->hasHistory);
     uiSlider("Radius", "Surfaces farther away do not occlude. Close to the camera, the size on screen limits it too.\n"
              "Only for scenes, as single meshes have no common scale.", "%.1f m", MinOcclusionRadius,
              MaxOcclusionRadius, &pOcclusion->radius);

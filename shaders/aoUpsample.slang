@@ -20,7 +20,7 @@ void upsampleMain(uint2 pixel : SV_DispatchThreadID, uniform GpuAmbientOcclusion
     }
 
     SurfacePlane plane = loadSurfacePlane(pParams, pixel, surface);
-    Texture2D<uint> filterTexture = ResourceDescriptorHeap[pParams->filterTextureIndex];
+    Texture2D<uint> resultTexture = ResourceDescriptorHeap[pParams->resultTextureIndex];
     SamplerState pointSampler = SamplerDescriptorHeap[GpuSamplerPoint];
     float2 traceExtent = float2((extent + 1u) / 2u);
     int2 firstTexel = (int2(pixel) >> 1) - 2 + int2(pixel & 1u);
@@ -30,11 +30,12 @@ void upsampleMain(uint2 pixel : SV_DispatchThreadID, uniform GpuAmbientOcclusion
     {
         // Gathers 2x2 texels around a texel corner, in the order (0, 1), (1, 1), (1, 0), (0, 0).
         int2 corner = firstTexel + 1 + (int2(i & 1u, i >> 1u) * 2);
-        uint4 traced = filterTexture.Gather(pointSampler, float2(corner) / traceExtent);
+        uint4 results = resultTexture.Gather(pointSampler, float2(corner) / traceExtent);
         float4 offsetsX = float4((corner.x + int4(-1, 0, 0, -1)) * 2 - int(pixel.x));
         float4 offsetsY = float4((corner.y + int4(0, 0, -1, -1)) * 2 - int(pixel.y));
-        float4 weights = getPlaneWeights(plane, traced, offsetsX, offsetsY);
-        sum += dot(weights, unpackTracedVisibility(traced));
+        float4 weights = getPlaneWeights(plane, unpackResultDepth(results), offsetsX, offsetsY);
+        weights = select(results == 0u, float4(0.0f), weights);
+        sum += dot(weights, unpackResultVisibility(results));
         weightSum += dot(weights, float4(1.0f));
     }
     RWTexture2D<float> outputImage = ResourceDescriptorHeap[pParams->outputImageIndex];

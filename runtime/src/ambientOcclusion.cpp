@@ -13,6 +13,8 @@ static constexpr u32 MaxSurfaceMips = 8u;
 static constexpr u32 RayCount = 16u;
 static constexpr f32 GoldenAngle = 2.39996323f;
 static constexpr f32 MaxScreenRadius = 0.2f; // Relative to the height of the screen.
+static constexpr f32 HistoryWeight = 0.9f; // More is smoother, but follows changes more slowly.
+static constexpr u32 FramePatternCount = 64u;
 static constexpr f32 MipBias = -4.0f; // Finer mips are more accurate, but use the texture cache less well.
 
 static constexpr u32 OccluderTableSize = GpuOccluderTableWidth * GpuOccluderTableWidth * GpuOccluderTableDepth;
@@ -21,6 +23,8 @@ static bool createPsos(GfxDevice *pDevice, const AmbientOcclusionShaders &shader
 static void destroyPsos(AmbientOcclusionPsos *pPsos);
 static void writeOccluderTable(u16 *pTable);
 static GpuAmbientOcclusionParams makeParams(const AmbientOcclusion &occlusion, const AmbientOcclusionDrawDesc &desc);
+static void writeHistoryParams(const AmbientOcclusion &occlusion, const AmbientOcclusionDrawDesc &desc,
+                               GpuAmbientOcclusionParams *pOutParams);
 static GpuFloat4 toGpuFloat4(const glm::vec3 &value);
 static GpuAmbientOcclusionParams *asParams(u8 *pBytes);
 static u16 *asOccluderTable(u8 *pBytes);
@@ -170,12 +174,14 @@ bool ambientOcclusionResize(AmbientOcclusion *pOcclusion, GfxCommandBuffer *pCom
     desc.mipCount = 1u;
     desc.extent = (extent + 1u) / 2u;
     pOcclusion->pTraced = gfxCreateTexture(pOcclusion->pDevice, pCommands, &desc);
-    pOcclusion->pFiltered = gfxCreateTexture(pOcclusion->pDevice, pCommands, &desc);
+    pOcclusion->pResults[0] = gfxCreateTexture(pOcclusion->pDevice, pCommands, &desc);
+    pOcclusion->pResults[1] = gfxCreateTexture(pOcclusion->pDevice, pCommands, &desc);
     desc.format = GfxFormat::R8Unorm;
     desc.extent = extent;
     pOcclusion->pOutput = gfxCreateTexture(pOcclusion->pDevice, pCommands, &desc);
     if ((pOcclusion->pNormals == nullptr) || (pOcclusion->pSurfaces == nullptr) ||
-        (pOcclusion->pTraced == nullptr) || (pOcclusion->pFiltered == nullptr) || (pOcclusion->pOutput == nullptr))
+        (pOcclusion->pTraced == nullptr) || (pOcclusion->pResults[0] == nullptr) ||
+        (pOcclusion->pResults[1] == nullptr) || (pOcclusion->pOutput == nullptr))
     {
         ambientOcclusionDestroyTargets(pOcclusion);
         return false;
@@ -195,14 +201,17 @@ void ambientOcclusionDestroyTargets(AmbientOcclusion *pOcclusion)
     gfxDestroyTexture(pOcclusion->pNormals);
     gfxDestroyTexture(pOcclusion->pSurfaces);
     gfxDestroyTexture(pOcclusion->pTraced);
-    gfxDestroyTexture(pOcclusion->pFiltered);
+    gfxDestroyTexture(pOcclusion->pResults[0]);
+    gfxDestroyTexture(pOcclusion->pResults[1]);
     gfxDestroyTexture(pOcclusion->pOutput);
     pOcclusion->pNormals = nullptr;
     pOcclusion->pSurfaces = nullptr;
     pOcclusion->pTraced = nullptr;
-    pOcclusion->pFiltered = nullptr;
+    pOcclusion->pResults[0] = nullptr;
+    pOcclusion->pResults[1] = nullptr;
     pOcclusion->pOutput = nullptr;
     pOcclusion->extent = glm::uvec2(0u);
+    pOcclusion->isHistoryValid = false;
 }
 
 void ambientOcclusionRecord(AmbientOcclusion *pOcclusion, GfxCommandBuffer *pCommands, u32 frameSlot,
@@ -233,6 +242,20 @@ void ambientOcclusionRecord(AmbientOcclusion *pOcclusion, GfxCommandBuffer *pCom
     gfxBarrier(pCommands, GfxStageCompute, GfxStageCompute);
     gfxBindPso(pCommands, pOcclusion->psos.pUpsample);
     gfxDispatch(pCommands, paramsHeap.gpuAddress, glm::uvec3((pOcclusion->extent + 7u) / 8u, 1u));
+
+    pOcclusion->resultIndex ^= 1u;
+    pOcclusion->frameIndex = (pOcclusion->frameIndex + 1u) % FramePatternCount;
+    pOcclusion->isHistoryValid = true;
+    pOcclusion->previousRelativeToClip = pDesc->relativeToClip;
+    pOcclusion->previousCameraPosition = pDesc->cameraPosition;
+}
+
+void ambientOcclusionDiscardHistory(AmbientOcclusion *pOcclusion)
+{
+    if (pOcclusion != nullptr)
+    {
+        pOcclusion->isHistoryValid = false;
+    }
 }
 
 static GpuAmbientOcclusionParams makeParams(const AmbientOcclusion &occlusion, const AmbientOcclusionDrawDesc &desc)
@@ -269,10 +292,32 @@ static GpuAmbientOcclusionParams makeParams(const AmbientOcclusion &occlusion, c
     params.surfaceMipCount = occlusion.surfaceMipCount;
     params.traceTextureIndex = gfxGetSampledIndex(occlusion.pTraced);
     params.traceImageIndex = gfxGetStorageIndex(occlusion.pTraced, 0u);
-    params.filterTextureIndex = gfxGetSampledIndex(occlusion.pFiltered);
-    params.filterImageIndex = gfxGetStorageIndex(occlusion.pFiltered, 0u);
     params.outputImageIndex = gfxGetStorageIndex(occlusion.pOutput, 0u);
+    writeHistoryParams(occlusion, desc, &params);
     return params;
+}
+
+static void writeHistoryParams(const AmbientOcclusion &occlusion, const AmbientOcclusionDrawDesc &desc,
+                               GpuAmbientOcclusionParams *pOutParams)
+{
+    const GfxRenderView *pHistory = occlusion.pResults[occlusion.resultIndex];
+    const GfxRenderView *pResult = occlusion.pResults[occlusion.resultIndex ^ 1u];
+    pOutParams->historyTextureIndex = gfxGetSampledIndex(pHistory);
+    pOutParams->resultTextureIndex = gfxGetSampledIndex(pResult);
+    pOutParams->resultImageIndex = gfxGetStorageIndex(pResult, 0u);
+    pOutParams->historyWeight = (desc.settings.hasHistory && occlusion.isHistoryValid) ? HistoryWeight : 0.0f;
+    pOutParams->frameIndex = desc.settings.hasHistory ? occlusion.frameIndex : 0u;
+
+    // Positions are relative to the current camera, so the last frame sees them moved by its motion.
+    const glm::mat4 rows = glm::transpose(occlusion.previousRelativeToClip);
+    const glm::vec3 motion(desc.cameraPosition - occlusion.previousCameraPosition);
+    const u32 rowIndices[] = { 0u, 1u, 3u };
+    static_assert(ARRAY_COUNT(rowIndices) == ARRAY_COUNT(pOutParams->previousClip), "Row count mismatch.");
+    for (u32 i = 0u; i < ARRAY_COUNT(rowIndices); i += 1u)
+    {
+        const glm::vec3 axis(rows[rowIndices[i]]);
+        pOutParams->previousClip[i] = GpuFloat4{ axis.x, axis.y, axis.z, glm::dot(axis, motion) };
+    }
 }
 
 static GpuFloat4 toGpuFloat4(const glm::vec3 &value)

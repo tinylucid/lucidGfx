@@ -914,12 +914,17 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
         occlusionDesc.settings.radius = (pPass->sceneRadius > 0.0f) ? pDesc->ambientOcclusion.radius
                                                                            : UnlimitedOcclusionRadius;
         occlusionDesc.relativeToClip = pDesc->relativeToClip;
+        occlusionDesc.cameraPosition = pDesc->cameraPosition;
         occlusionDesc.meshPassParamsAddress = getParamsAddress(*pPass, slot, 0u);
         occlusionDesc.pVisibility = pPass->pVisibilityTarget;
         occlusionDesc.pDepth = pPass->pDepthTarget;
         framePassBegin(pRecorder, FramePass::AmbientOcclusion);
         ambientOcclusionRecord(&pPass->ambientOcclusion, pCommands, slot, &occlusionDesc);
         framePassEnd(pRecorder);
+    }
+    else
+    {
+        ambientOcclusionDiscardHistory(&pPass->ambientOcclusion);
     }
 
     if (pDesc->isLightCullingEnabled && (pPass->lightCount > 0u))

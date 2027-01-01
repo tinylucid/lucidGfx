@@ -439,7 +439,7 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     u32 ambientOcclusionTextureIndex; // GpuInvalidTexture without it.
 };
 
-// 160 bytes: root params of the ambient occlusion. Images are for writing, textures for reading.
+// 208 bytes: root params of the ambient occlusion. Images are for writing, textures for reading.
 struct GPU_ALIGN(16) GpuAmbientOcclusionParams
 {
     GPU_PTR(GpuMeshPassParams) meshPassBda;
@@ -447,6 +447,7 @@ struct GPU_ALIGN(16) GpuAmbientOcclusionParams
     GpuFloat4 viewRight; // Axes of the view, in world space.
     GpuFloat4 viewUp;
     GpuFloat4 viewBackward;
+    GpuFloat4 previousClip[3]; // Rows for x, y and w of the last frame, from current camera-relative positions.
     float tanHalfFovX;
     float tanHalfFovY;
     float nearPlaneDistance;
@@ -465,12 +466,12 @@ struct GPU_ALIGN(16) GpuAmbientOcclusionParams
     u32 surfaceMipCount;
     u32 traceTextureIndex;
     u32 traceImageIndex;
-    u32 filterTextureIndex;
-    u32 filterImageIndex;
+    u32 historyTextureIndex; // The result of the last frame.
+    u32 resultTextureIndex;
+    u32 resultImageIndex;
     u32 outputImageIndex;
-    u32 pad0;
-    u32 pad1;
-    u32 pad2;
+    float historyWeight; // 0 without any.
+    u32 frameIndex; // Varies the noise. Constant without history.
 };
 
 // 64 bytes: a point on a tile of a shadow atlas with reversed depth. Texels are relative to the first one of the tile.
@@ -649,7 +650,7 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuOcclusionView) == 64u, "GpuOcclusionView must be 64 bytes.");
     static_assert(sizeof(GpuDepthPyramidParams) == 48u, "GpuDepthPyramidParams must be 48 bytes.");
     static_assert(sizeof(GpuMeshPassParams) == 544u, "GpuMeshPassParams must be 544 bytes.");
-    static_assert(sizeof(GpuAmbientOcclusionParams) == 160u, "GpuAmbientOcclusionParams must be 160 bytes.");
+    static_assert(sizeof(GpuAmbientOcclusionParams) == 208u, "GpuAmbientOcclusionParams must be 208 bytes.");
     static_assert(sizeof(GpuShadowCluster) == 8u, "GpuShadowCluster must be 8 bytes.");
     static_assert(sizeof(GpuShadowPassParams) == 32u, "GpuShadowPassParams must be 32 bytes.");
     static_assert(sizeof(GpuSunShadowFace) == 160u, "GpuSunShadowFace must be 160 bytes.");

@@ -124,7 +124,7 @@
 
   * Alpha-masked clusters must test every sample, or foliage stays jagged. The depth pyramid must be built from the farthest sample, and transparent surfaces must be blended against all samples.
 
-  * Nothing accumulates over time, so later techniques, above all shadows, must be free of noise and stable by themselves.
+  * Nothing in the image accumulates over time, so later techniques, above all shadows, must be free of noise and stable by themselves. The only exception is the ambient occlusion, which has a history of its own.
 
 * \[x\] **Shadows of Local Lights:** one cube shadow map per light, all in one atlas that is rendered in the first frame of a scene and then kept. Cached maps cost nothing per frame besides sampling, and do not flicker.
 
@@ -155,8 +155,9 @@
   * Tooling that is not in use costs about 0.02 ms at 4K, for reading the filter size and the biases from parameters.
 
 * \[x\] **Ambient Occlusion:** our version of [CORTAO](https://github.com/theagentd/CORTAO), which traces 16 rays per pixel against discs that stand for the surfaces around it. It dims only the light of the sky, as the sun and lamps have shadows.
-  * The original leaves most of its noise to temporal anti-aliasing. Ours traces at half the resolution with a pattern that repeats every 16x16 texels. Two filters average as many on the surface of each pixel: one reads every 4th texel, and the upsampling those in between. This takes 1.1 ms at 4K with 16 samples, and 0.9 ms with 8. The original took 2.2 ms in a prototype, with more noise.
-  * A pattern and filter of only 4x4 texels left visible tiles that flickered in motion. The larger ones reduce both by almost 60% on flat surfaces. Foliage and other fine geometry has too few neighbors on the same surface, and gains less.
+  * The original leaves most of its noise to temporal anti-aliasing. Ours traces at half the resolution with a pattern that repeats every 16x16 texels. Two filters average as many on the surface of each pixel: one reads every 4th texel, and the upsampling those in between. This takes 1.0 ms at 4K with 16 samples. The original took 2.2 ms in a prototype, with more noise.
+  * A pattern and filter of only 4x4 texels left visible tiles that flickered in motion. The larger ones removed the tiles, but soft clouds of noise still seemed to boil while walking.
+  * So each frame blends 10% of new occlusion into that of the last frame, found again through its depth. This cuts the change of a point per step to a fifth. The original is not stable without a temporal filter either. Moving objects will need motion vectors here.
   * There is no G-buffer, so the first pass derives normals from the visibility buffer.
   * With MSAA, only that first pass has to change: it would pick one sample per pixel.
 

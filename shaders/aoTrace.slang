@@ -28,18 +28,19 @@ static uint getCellOrder(uint2 cell)
     return ((diagonal & 1u) * 8u) + ((cell.y & 1u) * 4u) + (diagonal & 2u) + (cell.y >> 1u);
 }
 
-static TracePattern getTracePattern(uint2 texel)
+static TracePattern getTracePattern(uint2 texel, uint frameIndex)
 {
-    uint fineOrder = getCellOrder(texel);
-    uint coarseOrder = getCellOrder(texel >> 2u);
-    uint fineRing = ((fineOrder * 7u) + 3u) & 15u;
-    uint coarseRing = ((coarseOrder * 7u) + 3u) & 15u;
-    float sampleAngle = float((fineOrder * 16u) + coarseOrder) * (TwoPi / 256.0f);
-    float rayAngle = float(((fineOrder ^ fineRing) * 16u) + (coarseOrder ^ coarseRing)) * (TwoPi / 256.0f);
+    // The R3 sequence spreads any number of points evenly over all combinations of the three values. With random ones,
+    // or any that form clusters, the average would differ between close surfaces and change with every step.
+    // Every frame continues the sequence, so that the history averages new points.
+    uint order = (frameIndex * 256u) + (getCellOrder(texel) * 16u) + getCellOrder(texel >> 2u);
+    float3 point = frac(0.5f + (float(order) * float3(0.8191725f, 0.6710436f, 0.5497005f)));
+    float sampleAngle = point.x * TwoPi;
+    float rayAngle = point.y * TwoPi;
     TracePattern pattern;
     pattern.sampleRotation = float2(cos(sampleAngle), sin(sampleAngle));
     pattern.rayRotation = float2(cos(rayAngle), sin(rayAngle));
-    pattern.ringPosition = (float((fineRing * 16u) + coarseRing) + 0.5f) / 256.0f;
+    pattern.ringPosition = point.z;
     pattern.isMirrored = ((texel.x ^ texel.y) & 1u) == 0u;
     return pattern;
 }
@@ -86,7 +87,7 @@ static uint traceRays(GpuAmbientOcclusionParams *pParams, uint2 texel, float2 te
     float apparentRadius = radius * rsqrt((linearDepth * linearDepth) - (radius * radius));
     float mipBias = log2(apparentRadius * rsqrt(toCamera.z)) + pParams->mipBias;
 
-    TracePattern pattern = getTracePattern(texel);
+    TracePattern pattern = getTracePattern(texel, pParams->frameIndex);
     float3 right;
     float3 up;
     getBasis(toCamera, right, up);

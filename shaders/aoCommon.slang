@@ -95,13 +95,34 @@ static SurfacePlane loadSurfacePlane(GpuAmbientOcclusionParams *pParams, uint2 p
     return plane;
 }
 
-// Weights of traced texels at offsets in pixels. Close to 0 if they are not on the plane.
-static float4 getPlaneWeights(SurfacePlane plane, uint4 traced, float4 offsetsX, float4 offsetsY)
+// Results have 16 bits for the visibility, as blending in little of it per frame would get stuck with less, and 16 for
+// the logarithm of the depth. They are 0 where there is no surface.
+static const float MinResultLogDepth = -6.0f;
+static const float ResultLogDepthScale = 65535.0f / 20.0f;
+
+static uint packResult(float linearDepth, float visibility)
+{
+    uint logDepth = uint(clamp(round((log2(linearDepth) - MinResultLogDepth) * ResultLogDepthScale), 1.0f, 65535.0f));
+    return (logDepth << 16u) | uint(round(saturate(visibility) * 65535.0f));
+}
+
+static float4 unpackResultDepth(uint4 results)
+{
+    return exp2((float4(results >> 16u) / ResultLogDepthScale) + MinResultLogDepth);
+}
+
+static float4 unpackResultVisibility(uint4 results)
+{
+    return float4(results & 0xFFFFu) / 65535.0f;
+}
+
+// Weights of texels at offsets in pixels. Close to 0 if they are not on the plane.
+static float4 getPlaneWeights(SurfacePlane plane, float4 linearDepths, float4 offsetsX, float4 offsetsY)
 {
     // A ray meets the plane at a depth of distance / facing.
     float4 facing = plane.facing + (plane.slope.x * offsetsX) + (plane.slope.y * offsetsY);
-    float4 errors = abs(((asfloat(traced & ~TraceOcclusionMask) * facing) / plane.distance) - 1.0f);
-    return select(traced == 0u, float4(0.0f), exp2(-errors * PlaneSensitivity) + MinPlaneWeight);
+    float4 errors = abs(((linearDepths * facing) / plane.distance) - 1.0f);
+    return exp2(-errors * PlaneSensitivity) + MinPlaneWeight;
 }
 
 static float4 unpackTracedVisibility(uint4 traced)
