@@ -123,6 +123,7 @@ static constexpr ShaderFile ShaderFiles[] =
     { ShaderSet::MeshPass, "aoSurface.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.surface) },
     { ShaderSet::MeshPass, "aoTrace8.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.traces[0]) },
     { ShaderSet::MeshPass, "aoTrace16.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.traces[1]) },
+    { ShaderSet::MeshPass, "aoFilter.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.filter) },
     { ShaderSet::MeshPass, "aoUpsample.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.upsample) },
     { ShaderSet::DebugUi, "debugUi.vert.shdr", offsetof(LoadedShaders, debugUiVertex) },
     { ShaderSet::DebugUi, "debugUi.frag.shdr", offsetof(LoadedShaders, debugUiFragment) }

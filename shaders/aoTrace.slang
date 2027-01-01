@@ -10,7 +10,8 @@ static const float MaxSlopeCompensation = 4.0f;
 static const float BackSideThreshold = 0.5f;
 static const float SampleSkew = 1.75f; // Above 0.5, more of the samples are close to the center.
 
-// Every 4x4 texels use all 16 rotations once, so that averaging as many removes the noise completely.
+// Every 16x16 texels use 256 rotations once. The filters average as many, so no noise is left that could flicker. The
+// 4x4 texels that each of them reads are spread evenly as well.
 struct TracePattern
 {
     float2 sampleRotation;
@@ -19,19 +20,27 @@ struct TracePattern
     bool isMirrored;
 };
 
+// Numbers 4x4 cells so that close ones are far apart in the order.
+static uint getCellOrder(uint2 cell)
+{
+    cell &= 3u;
+    uint diagonal = cell.x ^ cell.y;
+    return ((diagonal & 1u) * 8u) + ((cell.y & 1u) * 4u) + (diagonal & 2u) + (cell.y >> 1u);
+}
+
 static TracePattern getTracePattern(uint2 texel)
 {
-    uint2 cell = texel & 3u;
-    uint diagonal = cell.x ^ cell.y;
-    uint order = ((diagonal & 1u) * 8u) + ((cell.y & 1u) * 4u) + (diagonal & 2u) + (cell.y >> 1u);
-    uint ringOrder = ((order * 7u) + 3u) & 15u;
-    float sampleAngle = float(order) * (TwoPi / 16.0f);
-    float rayAngle = (float(order ^ ringOrder) + 0.5f) * (TwoPi / 16.0f);
+    uint fineOrder = getCellOrder(texel);
+    uint coarseOrder = getCellOrder(texel >> 2u);
+    uint fineRing = ((fineOrder * 7u) + 3u) & 15u;
+    uint coarseRing = ((coarseOrder * 7u) + 3u) & 15u;
+    float sampleAngle = float((fineOrder * 16u) + coarseOrder) * (TwoPi / 256.0f);
+    float rayAngle = float(((fineOrder ^ fineRing) * 16u) + (coarseOrder ^ coarseRing)) * (TwoPi / 256.0f);
     TracePattern pattern;
     pattern.sampleRotation = float2(cos(sampleAngle), sin(sampleAngle));
     pattern.rayRotation = float2(cos(rayAngle), sin(rayAngle));
-    pattern.ringPosition = (float(ringOrder) + 0.5f) / 16.0f;
-    pattern.isMirrored = (diagonal & 1u) == 0u;
+    pattern.ringPosition = (float((fineRing * 16u) + coarseRing) + 0.5f) / 256.0f;
+    pattern.isMirrored = ((texel.x ^ texel.y) & 1u) == 0u;
     return pattern;
 }
 

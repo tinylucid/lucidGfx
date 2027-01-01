@@ -155,7 +155,8 @@
   * Tooling that is not in use costs about 0.02 ms at 4K, for reading the filter size and the biases from parameters.
 
 * \[x\] **Ambient Occlusion:** our version of [CORTAO](https://github.com/theagentd/CORTAO), which traces 16 rays per pixel against discs that stand for the surfaces around it. It dims only the light of the sky, as the sun and lamps have shadows.
-  * The original leaves most of its noise to temporal anti-aliasing. Ours traces at half the resolution with a pattern that repeats every 4x4 texels, and upsamples with a filter of the same size that stays on the plane of each pixel. In a prototype this had half the error of the original without history (0.068 instead of 0.121), at 1.25 instead of 2.17 ms. The final version takes 1.0 ms at 4K with 16 samples, and 0.8 ms with 8.
+  * The original leaves most of its noise to temporal anti-aliasing. Ours traces at half the resolution with a pattern that repeats every 16x16 texels. Two filters average as many on the surface of each pixel: one reads every 4th texel, and the upsampling those in between. This takes 1.1 ms at 4K with 16 samples, and 0.9 ms with 8. The original took 2.2 ms in a prototype, with more noise.
+  * A pattern and filter of only 4x4 texels left visible tiles that flickered in motion. The larger ones reduce both by almost 60% on flat surfaces. Foliage and other fine geometry has too few neighbors on the same surface, and gains less.
   * There is no G-buffer, so the first pass derives normals from the visibility buffer.
   * With MSAA, only that first pass has to change: it would pick one sample per pixel.
 

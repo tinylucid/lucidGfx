@@ -28,6 +28,7 @@ struct AmbientOcclusionShaders
 {
     GfxShaderStage surface;
     GfxShaderStage traces[static_cast<u32>(AmbientOcclusionQuality::Count)];
+    GfxShaderStage filter;
     GfxShaderStage upsample;
 };
 
@@ -35,11 +36,12 @@ struct AmbientOcclusionPsos
 {
     GfxPso *pSurface;
     GfxPso *pTraces[static_cast<u32>(AmbientOcclusionQuality::Count)];
+    GfxPso *pFilter;
     GfxPso *pUpsample;
 };
 
 // How much of the sky each pixel sees, from the depth and the normals on screen. Without any history: the noise
-// repeats every 4x4 texels, and averaging as many removes it.
+// repeats every 16x16 texels, and averaging as many removes it.
 struct AmbientOcclusion
 {
     DISALLOW_COPY_AND_MOVE(AmbientOcclusion);
@@ -52,7 +54,8 @@ struct AmbientOcclusion
     GfxGpuHeap occluderTableHeap{};
     GfxRenderView *pNormals = nullptr;
     GfxRenderView *pSurfaces = nullptr; // Linear depth and coarse normals, with mips.
-    GfxRenderView *pTraced = nullptr; // At half the resolution.
+    GfxRenderView *pTraced = nullptr; // At half the resolution, like the next one.
+    GfxRenderView *pFiltered = nullptr;
     GfxRenderView *pOutput = nullptr;
     glm::uvec2 extent{ 0u };
     u32 surfaceMipCount = 0u;

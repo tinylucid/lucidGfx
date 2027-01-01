@@ -30,6 +30,9 @@ static const float SurfaceNormalScale = float((1u << (SurfaceNormalBits - 1u)) -
 // The traced texels hold the occlusion in the low bits of the depth.
 static const uint TraceOcclusionMask = 0xFFu;
 
+static const float PlaneSensitivity = 1024.0f;
+static const float MinPlaneWeight = 0.0001f; // Keeps an average for pixels that have no neighbor on their plane.
+
 static uint packSurface(float linearDepth, float3 normal)
 {
     int2 encoded = int2(round(normal.xy * rsqrt((normal.z * 2.0f) + 2.0f) * SurfaceNormalScale));
@@ -69,4 +72,39 @@ static float3 getViewDirection(GpuAmbientOcclusionParams *pParams, float2 texCoo
 {
     float2 position = (texCoord * 2.0f) - 1.0f;
     return float3(position.x * pParams->tanHalfFovX, -position.y * pParams->tanHalfFovY, -1.0f);
+}
+
+// The plane of a surface, to tell which of the texels around it belong to the same surface.
+struct SurfacePlane
+{
+    float3 normal;
+    float distance;
+    float facing; // Of the ray through the pixel, and how it changes per pixel.
+    float2 slope;
+};
+
+static SurfacePlane loadSurfacePlane(GpuAmbientOcclusionParams *pParams, uint2 pixel, uint surface)
+{
+    Texture2D<uint> normalTexture = ResourceDescriptorHeap[pParams->normalTextureIndex];
+    float2 extent = float2(pParams->viewportWidth, pParams->viewportHeight);
+    SurfacePlane plane;
+    plane.normal = unpackNormal(normalTexture[pixel]);
+    plane.facing = dot(plane.normal, getViewDirection(pParams, (float2(pixel) + 0.5f) / extent));
+    plane.distance = plane.facing * asfloat(surface);
+    plane.slope = (plane.normal.xy * float2(pParams->tanHalfFovX, -pParams->tanHalfFovY) * 2.0f) / extent;
+    return plane;
+}
+
+// Weights of traced texels at offsets in pixels. Close to 0 if they are not on the plane.
+static float4 getPlaneWeights(SurfacePlane plane, uint4 traced, float4 offsetsX, float4 offsetsY)
+{
+    // A ray meets the plane at a depth of distance / facing.
+    float4 facing = plane.facing + (plane.slope.x * offsetsX) + (plane.slope.y * offsetsY);
+    float4 errors = abs(((asfloat(traced & ~TraceOcclusionMask) * facing) / plane.distance) - 1.0f);
+    return select(traced == 0u, float4(0.0f), exp2(-errors * PlaneSensitivity) + MinPlaneWeight);
+}
+
+static float4 unpackTracedVisibility(uint4 traced)
+{
+    return float4(traced & TraceOcclusionMask) / float(TraceOcclusionMask);
 }

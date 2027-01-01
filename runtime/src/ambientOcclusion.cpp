@@ -57,8 +57,9 @@ static bool createPsos(GfxDevice *pDevice, const AmbientOcclusionShaders &shader
 {
     AmbientOcclusionPsos psos{};
     psos.pSurface = gfxCreateComputePso(pDevice, &shaders.surface);
+    psos.pFilter = gfxCreateComputePso(pDevice, &shaders.filter);
     psos.pUpsample = gfxCreateComputePso(pDevice, &shaders.upsample);
-    bool ok = (psos.pSurface != nullptr) && (psos.pUpsample != nullptr);
+    bool ok = (psos.pSurface != nullptr) && (psos.pFilter != nullptr) && (psos.pUpsample != nullptr);
     for (u32 i = 0u; i < ARRAY_COUNT(psos.pTraces); i += 1u)
     {
         psos.pTraces[i] = gfxCreateComputePso(pDevice, &shaders.traces[i]);
@@ -76,6 +77,7 @@ static bool createPsos(GfxDevice *pDevice, const AmbientOcclusionShaders &shader
 static void destroyPsos(AmbientOcclusionPsos *pPsos)
 {
     gfxDestroyPso(pPsos->pSurface);
+    gfxDestroyPso(pPsos->pFilter);
     gfxDestroyPso(pPsos->pUpsample);
     for (u32 i = 0u; i < ARRAY_COUNT(pPsos->pTraces); i += 1u)
     {
@@ -168,11 +170,12 @@ bool ambientOcclusionResize(AmbientOcclusion *pOcclusion, GfxCommandBuffer *pCom
     desc.mipCount = 1u;
     desc.extent = (extent + 1u) / 2u;
     pOcclusion->pTraced = gfxCreateTexture(pOcclusion->pDevice, pCommands, &desc);
+    pOcclusion->pFiltered = gfxCreateTexture(pOcclusion->pDevice, pCommands, &desc);
     desc.format = GfxFormat::R8Unorm;
     desc.extent = extent;
     pOcclusion->pOutput = gfxCreateTexture(pOcclusion->pDevice, pCommands, &desc);
     if ((pOcclusion->pNormals == nullptr) || (pOcclusion->pSurfaces == nullptr) ||
-        (pOcclusion->pTraced == nullptr) || (pOcclusion->pOutput == nullptr))
+        (pOcclusion->pTraced == nullptr) || (pOcclusion->pFiltered == nullptr) || (pOcclusion->pOutput == nullptr))
     {
         ambientOcclusionDestroyTargets(pOcclusion);
         return false;
@@ -192,10 +195,12 @@ void ambientOcclusionDestroyTargets(AmbientOcclusion *pOcclusion)
     gfxDestroyTexture(pOcclusion->pNormals);
     gfxDestroyTexture(pOcclusion->pSurfaces);
     gfxDestroyTexture(pOcclusion->pTraced);
+    gfxDestroyTexture(pOcclusion->pFiltered);
     gfxDestroyTexture(pOcclusion->pOutput);
     pOcclusion->pNormals = nullptr;
     pOcclusion->pSurfaces = nullptr;
     pOcclusion->pTraced = nullptr;
+    pOcclusion->pFiltered = nullptr;
     pOcclusion->pOutput = nullptr;
     pOcclusion->extent = glm::uvec2(0u);
 }
@@ -220,6 +225,10 @@ void ambientOcclusionRecord(AmbientOcclusion *pOcclusion, GfxCommandBuffer *pCom
     gfxBarrier(pCommands, GfxStageCompute, GfxStageCompute);
     gfxBindPso(pCommands, pOcclusion->psos.pTraces[static_cast<u32>(pDesc->settings.quality)]);
     gfxDispatch(pCommands, paramsHeap.gpuAddress, glm::uvec3((pOcclusion->extent + 31u) / 32u, 1u));
+
+    gfxBarrier(pCommands, GfxStageCompute, GfxStageCompute);
+    gfxBindPso(pCommands, pOcclusion->psos.pFilter);
+    gfxDispatch(pCommands, paramsHeap.gpuAddress, glm::uvec3((pOcclusion->extent + 15u) / 16u, 1u));
 
     gfxBarrier(pCommands, GfxStageCompute, GfxStageCompute);
     gfxBindPso(pCommands, pOcclusion->psos.pUpsample);
@@ -260,6 +269,8 @@ static GpuAmbientOcclusionParams makeParams(const AmbientOcclusion &occlusion, c
     params.surfaceMipCount = occlusion.surfaceMipCount;
     params.traceTextureIndex = gfxGetSampledIndex(occlusion.pTraced);
     params.traceImageIndex = gfxGetStorageIndex(occlusion.pTraced, 0u);
+    params.filterTextureIndex = gfxGetSampledIndex(occlusion.pFiltered);
+    params.filterImageIndex = gfxGetStorageIndex(occlusion.pFiltered, 0u);
     params.outputImageIndex = gfxGetStorageIndex(occlusion.pOutput, 0u);
     return params;
 }
