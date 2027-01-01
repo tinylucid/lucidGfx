@@ -102,6 +102,8 @@
 
   The next frame's Pass 1 reuses this HZB. In the Bistro, rebuilding it from the complete depth cost more than it saved, because very few clusters turn up in the second pass. Measure this again with heavier scenes, where more may turn up there.
 
+  A sphere is tested with the finest mip where 2x2 texels cover it, and if that cannot reject it, with up to 4x4 texels one mip finer. At 4K this saves 0.01 ms in the Bistro. Of the clusters that are still drawn, 35 to 60% are visible in most views. Drawing only those would save another 0.03 to 0.08 ms, but finer mips and discarding triangles in the mesh shader cost at least as much as they save. What is left would need tighter bounds than spheres.
+
   The state that culling writes lives once in VRAM. Host-written data stays double buffered: last frame's camera is copied into the current slot instead of being read from the other one, which the CPU may already be writing.
 
 * \[x\] **Materials & Textures:** all textures are resident with every mip (Bistro: 343 textures, 2.05 GB) and sampled through the descriptor heap. Materials are specular-glossiness, as in the Bistro; metallic-roughness factors are converted while cooking, but metallic-roughness textures are not supported yet. Tangents are derived from each triangle's texture coordinates instead of being stored, which assumes normal maps along `+U`/`+V`.

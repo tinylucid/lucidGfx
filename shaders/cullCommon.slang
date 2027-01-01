@@ -104,7 +104,26 @@ static bool isOccluded(GpuMeshPassParams *pParams, GpuOcclusionView view, float3
     float farthestDepth = min(min(pyramid.Load(int3(first.x, first.y, mip)), pyramid.Load(int3(last.x, first.y, mip))),
                               min(pyramid.Load(int3(first.x, last.y, mip)), pyramid.Load(int3(last.x, last.y, mip))));
     float nearestDepth = view.forward.w / nearestDistance;
-    return nearestDepth < farthestDepth;
+    if ((nearestDepth < farthestDepth) || (mip == 0u))
+    {
+        return nearestDepth < farthestDepth;
+    }
+
+    // These texels also cover pixels around the sphere. One mip finer, at most 4x4 texels follow its outline more
+    // closely. Starting there instead would cost more, as most occluded spheres need no second look.
+    first = firstPixel >> (shift - 1u);
+    last = lastPixel >> (shift - 1u);
+    for (uint y = first.y; y <= last.y; y += 1u)
+    {
+        for (uint x = first.x; x <= last.x; x += 1u)
+        {
+            if (pyramid.Load(int3(x, y, mip - 1u)) <= nearestDepth)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // Must be called by all lanes, with the same phase and bin. One atomic per wave and counter keeps contention on the
