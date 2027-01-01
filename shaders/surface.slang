@@ -1,5 +1,6 @@
 #include "shaders/lightCommon.slang"
 #include "shaders/shadowSample.slang"
+#include "shaders/sunShadowSample.slang"
 
 // Reconstructs the surface behind a visibility buffer texel and lights it.
 
@@ -221,6 +222,27 @@ static void addLight(Surface surface, float3 lightDirection, float3 illuminance,
     received.specular += evaluateSpecular(surface, lightDirection, normalDotLight, normalDotView) * surfaceIlluminance;
 }
 
+static ShadowReceiver getShadowReceiver(Surface surface)
+{
+    ShadowReceiver receiver;
+    receiver.position = surface.position;
+    receiver.normal = surface.triangleNormal;
+    return receiver;
+}
+
+static void addSun(GpuMeshPassParams *pParams, Surface surface, inout ReceivedLight received)
+{
+    float3 sunDirection = pParams->sunDirection.xyz;
+    if (dot(surface.normal, sunDirection) <= 0.0f)
+    {
+        return;
+    }
+
+    bool hasShadows = pParams->sunShadowBda != nullptr;
+    float visibility = hasShadows ? sampleSunShadow(pParams, getShadowReceiver(surface)) : 1.0f;
+    addLight(surface, sunDirection, pParams->sunIlluminance.rgb * visibility, received);
+}
+
 // Attenuation as defined by KHR_lights_punctual.
 static void addLocalLight(GpuMeshPassParams *pParams, uint lightIndex, Surface surface, inout ReceivedLight received)
 {
@@ -246,10 +268,7 @@ static void addLocalLight(GpuMeshPassParams *pParams, uint lightIndex, Surface s
 
     if ((pParams->flags & GpuMeshPassFlagShadows) != 0u)
     {
-        ShadowReceiver receiver;
-        receiver.position = surface.position;
-        receiver.normal = surface.triangleNormal;
-        attenuation *= sampleShadow(pParams, lightIndex, light, receiver);
+        attenuation *= sampleShadow(pParams, lightIndex, light, getShadowReceiver(surface));
     }
     addLight(surface, lightDirection, light.intensityAndSpotScale.rgb * attenuation, received);
 }
@@ -287,7 +306,7 @@ static float3 lightSurface(GpuMeshPassParams *pParams, uint2 pixel, Surface surf
     received.diffuse = getAmbientLuminance(surface.normal) * skyIlluminance;
     received.specular = evaluateAmbientSpecular(surface, normalDotView) * skyIlluminance *
                         getAmbientLuminance(reflect(-surface.toCamera, surface.normal));
-    addLight(surface, pParams->sunDirection.xyz, pParams->sunIlluminance.rgb, received);
+    addSun(pParams, surface, received);
     addLocalLights(pParams, pixel, surface, received);
     // Emission has no usable unit: taken literally, as cd/m^2, lamps would look switched off. Treating it as exposed
     // already also keeps their color at night.

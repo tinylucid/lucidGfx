@@ -4,6 +4,7 @@
 #include "runtime/src/framePass.h"
 #include "runtime/src/gfx.h"
 #include "runtime/src/shadowPass.h"
+#include "runtime/src/sunShadow.h"
 #include "runtime/src/texturePak.h"
 #include "shared/baseTypes.h"
 #include "shared/gpuAbi.h"
@@ -71,6 +72,7 @@ struct MeshPassShaders
     GfxShaderStage transparentFragment;
     GfxShaderStage lightCull;
     ShadowPassShaders shadow;
+    ShadowPassShaders sunShadow;
 };
 
 struct MeshPassPsos
@@ -126,7 +128,8 @@ struct MeshPassPyramidView
 //   3. A pyramid of the farthest depths is built.
 //   4. The retest list is tested against it, and what is visible after all is appended to the first list.
 //   5. More indirect draws add those clusters.
-//   6. The first frame of a scene also renders the shadow maps of its lights, which are kept from then on.
+//   6. The first frame of a scene also renders the shadow maps of its lights, which are kept from then on. That of the
+//      sun is rendered again whenever the camera has moved or turned too far.
 //   7. The view is divided into light clusters, and each one gets a bit mask of the lights that reach it.
 //   8. A compute pass shades every pixel from the ids, with the lights of its light cluster.
 //   9. Transparent clusters are blended over the image, in no particular order.
@@ -147,6 +150,7 @@ struct MeshPass
     GfxGpuHeap materialHeap{};
     TexturePak textures{};
     ShadowPass shadows{};
+    SunShadow sunShadow{};
     GfxGpuHeap visibleClusterHeap{};
     GfxGpuHeap retestClusterHeap{};
     GfxGpuHeap cullingStateHeap{};
@@ -161,6 +165,8 @@ struct MeshPass
     glm::uvec2 targetExtent{ 0u, 0u };
     MeshPassMesh *pMeshes = nullptr;
     AssetPakLight *pLights = nullptr;
+    glm::dvec3 sceneCenter{ 0.0 }; // Bounds of a .pak.
+    f32 sceneRadius = 0.0f; // 0 without one.
     glm::vec3 sunDirection{ 0.0f }; // Towards the sun.
     glm::vec3 sunIlluminance{ 0.0f };
     MeshPassTotals totals{};
@@ -184,9 +190,9 @@ void meshPassDestroy(MeshPass *pPass);
 [[nodiscard]] bool meshPassAddScene(MeshPass *pPass, Arena *pArena, const char *pPakPath, const char *pTexturePakPath,
                                     MeshPassInstance *pOutInstances, u32 *pOutInstanceCount,
                                     MeshPassScene *pOutScene);
-// Prepares culling for a set of instances. Their transforms may change every frame, but nothing else. The shadows of
-// local lights do not follow such changes until the next call. The GPU must have finished all frames that used the
-// pass.
+// Prepares culling for a set of instances. Their transforms may change every frame, but nothing else. Shadows do
+// not follow such changes until the next call, and only scenes from a .pak have any. The GPU must have finished all
+// frames that used the pass.
 [[nodiscard]] bool meshPassSetInstances(MeshPass *pPass, const MeshPassInstance *pInstances, u32 instanceCount);
 
 // The GPU must have finished all frames that used the pass before either of these calls.

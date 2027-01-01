@@ -1,5 +1,5 @@
-#include "shaders/cullCommon.slang"
 #include "shaders/shadowCommon.slang"
+#include "shaders/shadowCullCommon.slang"
 
 // Finds the clusters that cast shadows from one light, for every face of its cube. Back faces count too, as many walls
 // have no thickness.
@@ -10,34 +10,6 @@ static bool isInsideFace(float3 center, float radius, float faceScale)
     // The sides of the face are at |x| = z / faceScale.
     float2 distances = (center.z - (abs(center.xy) * faceScale)) / sqrt(1.0f + (faceScale * faceScale));
     return all(distances >= -radius);
-}
-
-// Must be called by all lanes, with the same bin. The list has room for every cluster in every face.
-static void appendShadowCluster(GpuShadowPassParams *pShadow, uint bin, bool isVisible, uint triangleCount,
-                                GpuShadowCluster cluster)
-{
-    uint waveCount = WaveActiveCountBits(isVisible);
-    uint waveOffset = WavePrefixCountBits(isVisible);
-    uint waveTriangleCount = WaveActiveSum(isVisible ? triangleCount : 0u);
-    if (waveCount == 0u)
-    {
-        return;
-    }
-
-    GpuClusterDrawArgs *pDrawArgs = pShadow->drawArgsBda + bin;
-    uint drawOffset = 0u;
-    if (WaveIsFirstLane())
-    {
-        InterlockedAdd(pDrawArgs->clusterCount, waveCount, drawOffset);
-        InterlockedAdd(pDrawArgs->triangleCount, waveTriangleCount);
-        InterlockedMax(pDrawArgs->groupCountY,
-                       (drawOffset + waveCount + GpuClusterGridWidth - 1u) / GpuClusterGridWidth);
-    }
-    drawOffset = WaveReadLaneFirst(drawOffset);
-    if (isVisible)
-    {
-        pShadow->clustersBda[pDrawArgs->firstCluster + drawOffset + waveOffset] = cluster;
-    }
 }
 
 [shader("compute")]
@@ -92,6 +64,7 @@ void shadowCullMain(uint taskIndex : SV_GroupID, uint threadIndex : SV_GroupThre
         cluster.instanceAndFace = task.instanceId | (face << GpuShadowInstanceBits);
         cluster.meshletIndex = meshletIndex;
         bool isVisible = isInRange && isInsideFace(toFaceSpace(face, toCluster), radius, faceScale);
-        appendShadowCluster(pShadow, instance.cullBin, isVisible, triangleCount, cluster);
+        appendShadowCluster(pShadow->clustersBda, pShadow->drawArgsBda + instance.cullBin, isVisible, triangleCount,
+                            cluster);
     }
 }

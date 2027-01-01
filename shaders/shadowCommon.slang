@@ -1,3 +1,5 @@
+#pragma once
+
 #include "shaders/meshCommon.slang"
 
 // Shadow maps of local lights. In the space of a cube face, z is the distance along the axis of the face, and x and y

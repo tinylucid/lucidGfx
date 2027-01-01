@@ -73,6 +73,9 @@ GPU_CONSTEXPR float GpuShadowRangePerNearPlane = 64.0f;
 GPU_CONSTEXPR float GpuShadowLodErrorTexels = 0.1f; // Finer than on screen, as shadow maps are rendered only once.
 GPU_CONSTEXPR u32 GpuShadowInstanceBits = 29u;
 
+// The sun shadow map lies on the sides and the near plane of the view frustum.
+GPU_CONSTEXPR u32 GpuSunShadowMaxFaces = 5u;
+
 GPU_CONSTEXPR u32 GpuCullPhaseCount = 2u;
 
 // Clusters are drawn separately depending on their material. Each bin has its own range of the visible cluster list.
@@ -378,8 +381,7 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     u32 shadowFaceSize; // In texels, with the border.
     u32 shadowAtlasWidth;
     u32 shadowAtlasHeight;
-    u32 pad1;
-    u32 pad2;
+    GPU_PTR(GpuSunShadowParams) sunShadowBda; // 0 without sun shadows.
     GpuFloat4 sunDirection;   // Unit vector towards the sun.
     GpuFloat4 sunIlluminance; // Linear color in lux. w = luminance of the color, to light the sky with.
 };
@@ -400,6 +402,35 @@ struct GPU_ALIGN(16) GpuShadowPassParams
     GPU_PTR(GpuClusterDrawArgs) drawArgsBda; // One for each bin from here on.
     u32 lightIndex;
     u32 pad0;
+};
+
+// 160 bytes: the part of the sun shadow map on one plane of the hull. Matrix rows, for camera-relative positions.
+// Depth is reversed: whatever is closer to the sun is greater.
+struct GPU_ALIGN(16) GpuSunShadowFace
+{
+    GpuFloat4 relativeToClip[4];
+    GpuFloat4 planeToClip[4]; // For plane equations: the inverse transpose of relativeToClip.
+    GpuFloat4 exitDistance;   // Dot product with (position, 1): how far along the sunlight the plane is.
+    GpuFloat4 tile;           // First texel in xy and size in zw.
+};
+
+// 832 bytes: root params of culling, drawing and sampling the sun shadow map.
+struct GPU_ALIGN(16) GpuSunShadowParams
+{
+    GpuSunShadowFace faces[GpuSunShadowMaxFaces];
+    GPU_PTR(GpuMeshPassParams) meshPassBda;
+    GPU_PTR(GpuShadowCluster) clustersBda;
+    u32 faceCount;
+    u32 atlasSize;
+    u32 textureIndex;
+    u32 pad0;
+};
+
+// 16 bytes: root params of drawing one bin. Culling handles all bins and gets those of the first one.
+struct GPU_ALIGN(16) GpuSunShadowDrawParams
+{
+    GPU_PTR(GpuSunShadowParams) sunShadowBda;
+    GPU_PTR(GpuClusterDrawArgs) drawArgsBda; // One for each bin from here on.
 };
 
 // 32 bytes: single GPU-driven debug text glyph or solid rectangle (glyphIndex == 0xFFFFFFFF).
@@ -468,6 +499,9 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuMeshPassParams) == 512u, "GpuMeshPassParams must be 512 bytes.");
     static_assert(sizeof(GpuShadowCluster) == 8u, "GpuShadowCluster must be 8 bytes.");
     static_assert(sizeof(GpuShadowPassParams) == 32u, "GpuShadowPassParams must be 32 bytes.");
+    static_assert(sizeof(GpuSunShadowFace) == 160u, "GpuSunShadowFace must be 160 bytes.");
+    static_assert(sizeof(GpuSunShadowParams) == 832u, "GpuSunShadowParams must be 832 bytes.");
+    static_assert(sizeof(GpuSunShadowDrawParams) == 16u, "GpuSunShadowDrawParams must be 16 bytes.");
     static_assert(sizeof(GpuMaterial) == 80u, "GpuMaterial must be 80 bytes.");
     static_assert(sizeof(GpuLight) == 48u, "GpuLight must be 48 bytes.");
     static_assert(sizeof(GpuCullTask) == 16u, "GpuCullTask must be 16 bytes.");

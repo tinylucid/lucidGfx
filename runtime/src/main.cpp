@@ -81,7 +81,7 @@ static constexpr const char *ShaderDirs[] =
 #endif
 };
 
-static constexpr u32 MaxShadersPerSet = 14u;
+static constexpr u32 MaxShadersPerSet = 18u;
 
 enum class ShaderSet : u32
 {
@@ -107,7 +107,8 @@ static constexpr ShaderSetInfo ShaderSetLut[static_cast<u32>(ShaderSet::Count)] 
                     "visibility.mesh.shdr", "visibility.frag.shdr", "visibilityMasked.mesh.shdr",
                     "visibilityMasked.frag.shdr", "visibilityShade.comp.shdr", "transparent.frag.shdr",
                     "lightCull.comp.shdr", "shadowCull.comp.shdr", "shadowDepth.mesh.shdr",
-                    "shadowMasked.mesh.shdr", "shadowMasked.frag.shdr" }, 14u },
+                    "shadowMasked.mesh.shdr", "shadowMasked.frag.shdr", "sunShadowCull.comp.shdr",
+                    "sunShadowDepth.mesh.shdr", "sunShadowMasked.mesh.shdr", "sunShadowMasked.frag.shdr" }, 18u },
     { "debugText", { "debugText.vert.shdr", "debugText.frag.shdr" }, 2u },
     { "debugUi", { "debugUi.vert.shdr", "debugUi.frag.shdr" }, 2u }
 };
@@ -488,6 +489,10 @@ static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders)
     result.shadow.depthMesh = shaders.stages[11];
     result.shadow.maskedMesh = shaders.stages[12];
     result.shadow.maskedFragment = shaders.stages[13];
+    result.sunShadow.cull = shaders.stages[14];
+    result.sunShadow.depthMesh = shaders.stages[15];
+    result.sunShadow.maskedMesh = shaders.stages[16];
+    result.sunShadow.maskedFragment = shaders.stages[17];
     return result;
 }
 

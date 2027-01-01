@@ -134,13 +134,15 @@
 
   * \[ \] Render the maps of a light again when a caster in its range moves. Nothing moves in scenes yet.
 
-* \[ \] **Sun Shadows on the Frustum Planes:** instead of cascades, project the scene along the sun direction onto the planes of the camera frustum that face the sun, and pack these into one depth atlas ([Crosslight Hull](https://firstfinal.studio/media/demos/crosslight-hull/index.html)). Each point in view belongs to exactly one plane, so there are no seams.
+* \[x\] **Sun Shadows on the Frustum Planes:** instead of cascades, the scene is projected along the sunlight onto the planes of a hull around the camera frustum, all in one 4096x4096 depth atlas ([Crosslight Hull](https://firstfinal.studio/media/demos/crosslight-hull/index.html)). Each ray of light belongs to exactly one plane, so there are no seams.
 
-  * Cull clusters for every plane on the GPU, with the sun direction for the normal cones. Casters between the frustum and the sun must be drawn as well.
+  * The texels follow the camera, so rendering the map every frame makes the edges of shadows crawl. The hull is 1.5 times as wide as the view instead, starts 1 m behind it, and is kept until the camera leaves it: after 1 m, or after turning by about 11 degrees sideways or 9 degrees up or down. Edges may shift slightly at that moment.
 
-  * Take the depth slope for filtering from the plane of the triangle, which shading already has. Compute shaders have no `ddx`/`ddy`.
+  * Prototypes with the same 64 MB of memory, averaged over five views of the Bistro: 3.9% of the sunlit side of the image was clearly wrong with this method, 3.9% with four cascades rendered every frame, and 11% with one map of the whole scene. On a walk of 0.9 m, 0.2% of the pixels changed visibly; with a hull rendered every frame, 3.6% did.
 
-  * The projection follows the camera, so its texels cannot be snapped to the world as those of cascades, and edges may crawl in motion. Render a wider frustum and reuse it until the camera leaves it. Compare the result in motion with a plain, stable shadow map before building on it.
+  * Rendering the map takes 1 to 2 ms at 4K, in single frames. Cascades that are kept in the same way are the fallback if this or the shifting edges turn out to be a problem.
+
+  * The depth slope for filtering comes from the plane of the shaded triangle, as for local lights.
 
 * \[ \] **Deferred Shadow Pass (if it is faster):** the paper from Final Fantasy XVI filters shadows in a pass of their own, before lighting. Per `8x8` tile it drops lights that are fully in shadow, flags those that are fully visible, and stores one byte per pixel only for the others. The light clusters replace its search for lights. Transparent surfaces, and pixels with several surfaces, still need to filter in place. Its high quality shadows for characters are not needed.
 
