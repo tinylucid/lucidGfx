@@ -26,9 +26,10 @@ build/all-debug/bin/lucid_runtime [cooked/nymph.meshbin cooked/other.meshbin ...
 
 | Input | Action |
 | ----- | ----- |
+| `W` `A` `S` `D` | Move; dragging then turns in place |
 | Drag | Orbit |
 | Right-drag or middle-drag | Pan |
-| Scroll | Zoom |
+| Scroll | Zoom; moving is faster when zoomed out |
 | `R` | Reset the camera |
 | `M` | Next shading mode |
 | `P` | Shadow probe: explains the shadow under the pointer, click to pin |

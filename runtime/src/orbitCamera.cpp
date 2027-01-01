@@ -2,6 +2,7 @@
 
 #include <glm/common.hpp>
 #include <glm/exponential.hpp>
+#include <glm/geometric.hpp>
 #include <glm/gtc/constants.hpp>
 #include <glm/mat3x3.hpp>
 #include <glm/matrix.hpp>
@@ -13,6 +14,8 @@ static constexpr f32 MinZoom = 0.02f;
 static constexpr f32 MaxZoom = 10.0f;
 static constexpr f32 ZoomPerScrollUnit = 0.01f;
 static constexpr f32 NearPlaneScale = 0.0005f;
+static constexpr f32 MoveSpeed = 0.5f; // Distances to the target per second, so that zooming out also moves faster.
+static constexpr f32 MaxMoveSeconds = 0.1f; // Keeps the camera from jumping after a long frame.
 
 struct OrbitBasis
 {
@@ -22,6 +25,7 @@ struct OrbitBasis
 };
 
 static void dragCamera(OrbitCamera *pCamera, const OrbitCameraLens &lens, glm::vec2 pointerDelta, bool isPan);
+static void moveCamera(OrbitCamera *pCamera, f32 distance, glm::vec2 direction, f32 deltaSeconds);
 static OrbitBasis getBasis(const OrbitCamera &camera);
 
 OrbitCamera orbitCameraLookFrom(const glm::dvec3 &position, const glm::vec3 &backward, f32 zoom, f32 fitDistance)
@@ -37,9 +41,21 @@ OrbitCamera orbitCameraLookFrom(const glm::dvec3 &position, const glm::vec3 &bac
 void orbitCameraUpdate(OrbitCamera *pCamera, const OrbitCameraLens &lens, const OrbitCameraInput &input)
 {
     const bool isDragging = input.rotateHeld || input.panHeld;
+    const bool isMoving = input.moveDirection != glm::vec2(0.0f);
+    const f32 distance = lens.fitDistance * pCamera->zoom;
     if (isDragging && pCamera->isDragging)
     {
+        const glm::vec3 oldBackward = getBasis(*pCamera).backward;
         dragCamera(pCamera, lens, input.pointerPos - pCamera->lastPointerPos, input.panHeld);
+        if (isMoving)
+        {
+            // Looks around from where the camera is. Orbiting would swing it sideways while it moves.
+            pCamera->target += glm::dvec3((oldBackward - getBasis(*pCamera).backward) * distance);
+        }
+    }
+    if (isMoving)
+    {
+        moveCamera(pCamera, distance, input.moveDirection, input.deltaSeconds);
     }
     pCamera->isDragging = isDragging;
     pCamera->lastPointerPos = input.pointerPos;
@@ -49,11 +65,12 @@ void orbitCameraUpdate(OrbitCamera *pCamera, const OrbitCameraLens &lens, const 
     if (lens.canPassTarget && (zoom < MinZoom))
     {
         // MinZoom would otherwise be a wall in the middle of a large scene.
-        const f32 distance = (MinZoom - zoom) * lens.fitDistance;
-        pCamera->target -= glm::dvec3(getBasis(*pCamera).backward * distance);
+        const f32 pushDistance = (MinZoom - zoom) * lens.fitDistance;
+        pCamera->target -= glm::dvec3(getBasis(*pCamera).backward * pushDistance);
     }
     pCamera->zoom = glm::clamp(zoom, MinZoom, MaxZoom);
-    pCamera->isUserControlled = pCamera->isUserControlled || isDragging || (input.scrollDelta != 0.0f);
+    pCamera->isUserControlled = pCamera->isUserControlled || isDragging || isMoving ||
+                                (input.scrollDelta != 0.0f);
 }
 
 OrbitCameraView orbitCameraGetView(const OrbitCamera &camera, const OrbitCameraLens &lens)
@@ -91,6 +108,15 @@ static void dragCamera(OrbitCamera *pCamera, const OrbitCameraLens &lens, glm::v
     const glm::vec2 angleDelta = pointerDelta * (glm::pi<f32>() / lens.viewExtent.y);
     pCamera->yaw = glm::mod(pCamera->yaw - angleDelta.x, glm::two_pi<f32>());
     pCamera->pitch = glm::clamp(pCamera->pitch + angleDelta.y, -MaxPitch, MaxPitch);
+}
+
+// Moves along the view, with the target ahead of the camera.
+static void moveCamera(OrbitCamera *pCamera, f32 distance, glm::vec2 direction, f32 deltaSeconds)
+{
+    const OrbitBasis basis = getBasis(*pCamera);
+    const f32 step = distance * MoveSpeed * glm::min(deltaSeconds, MaxMoveSeconds);
+    const glm::vec2 offset = glm::normalize(direction) * step;
+    pCamera->target += glm::dvec3((basis.right * offset.x) - (basis.backward * offset.y));
 }
 
 static OrbitBasis getBasis(const OrbitCamera &camera)

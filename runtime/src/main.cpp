@@ -787,6 +787,9 @@ static void updateScene(App *pApp)
     const PlatformInputState input = platformGetInputState(&pApp->window);
     OrbitCameraInput cameraInput{};
     cameraInput.pointerPos = input.pointerPos;
+    cameraInput.deltaSeconds = static_cast<f32>(deltaSeconds);
+    cameraInput.moveDirection = glm::vec2((input.rightKeyDown ? 1.0f : 0.0f) - (input.leftKeyDown ? 1.0f : 0.0f),
+                                          (input.forwardKeyDown ? 1.0f : 0.0f) - (input.backKeyDown ? 1.0f : 0.0f));
     if (!pApp->debugUi.wantsPointer)
     {
         cameraInput.scrollDelta = input.scrollDelta;

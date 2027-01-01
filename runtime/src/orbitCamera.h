@@ -31,6 +31,8 @@ struct OrbitCameraInput
 {
     glm::vec2 pointerPos;
     f32 scrollDelta;
+    f32 deltaSeconds;
+    glm::vec2 moveDirection; // To the right and forward, from -1 to 1.
     bool rotateHeld;
     bool panHeld;
 };

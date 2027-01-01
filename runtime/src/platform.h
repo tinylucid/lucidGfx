@@ -29,6 +29,10 @@ struct PlatformInputState
     bool middleButtonDown;
     bool rightButtonDown;
     bool pointerInside;
+    bool forwardKeyDown; // The keys at the places of W, S, A and D on a US keyboard, whatever the layout.
+    bool backKeyDown;
+    bool leftKeyDown;
+    bool rightKeyDown;
     bool escapePressed;
     bool vsyncTogglePressed;
     bool cameraResetPressed;

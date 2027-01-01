@@ -28,6 +28,8 @@ static void releaseXkbState(PlatformWindow *pWindow);
 static void updateSurfaceGeometry(PlatformWindow *pWindow);
 static void setPointerPos(PlatformWindow *pWindow, wl_fixed_t surfaceX, wl_fixed_t surfaceY);
 static void releasePointerButtons(PlatformWindow *pWindow);
+static bool updateMoveKey(PlatformWindow *pWindow, u32 key, bool isDown);
+static void releaseMoveKeys(PlatformWindow *pWindow);
 static bool failDisplayConnection(PlatformWindow *pWindow);
 static const inotify_event *asInotifyEvent(const u8 *pBytes);
 
@@ -180,6 +182,7 @@ static void releaseKeyboard(PlatformWindow *pWindow)
         wl_keyboard_destroy(pWindow->pKeyboard);
         pWindow->pKeyboard = nullptr;
     }
+    releaseMoveKeys(pWindow);
 }
 
 static void releasePointer(PlatformWindow *pWindow)
@@ -234,6 +237,36 @@ static void releasePointerButtons(PlatformWindow *pWindow)
     pWindow->input.leftButtonDown = false;
     pWindow->input.middleButtonDown = false;
     pWindow->input.rightButtonDown = false;
+}
+
+// Returns false for any other key.
+static bool updateMoveKey(PlatformWindow *pWindow, u32 key, bool isDown)
+{
+    switch (key)
+    {
+        case KEY_W:
+            pWindow->input.forwardKeyDown = isDown;
+            return true;
+        case KEY_S:
+            pWindow->input.backKeyDown = isDown;
+            return true;
+        case KEY_A:
+            pWindow->input.leftKeyDown = isDown;
+            return true;
+        case KEY_D:
+            pWindow->input.rightKeyDown = isDown;
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void releaseMoveKeys(PlatformWindow *pWindow)
+{
+    pWindow->input.forwardKeyDown = false;
+    pWindow->input.backKeyDown = false;
+    pWindow->input.leftKeyDown = false;
+    pWindow->input.rightKeyDown = false;
 }
 
 static void onSurfaceEnter(void *pData, wl_surface *pSurface, wl_output *pOutput)
@@ -373,19 +406,20 @@ static void onKeyboardLeave(void *pData, wl_keyboard *pKeyboard, u32 serial, wl_
 {
     PlatformWindow *pWindow = asWindow(pData);
     pWindow->input.escapePressed = false;
+    releaseMoveKeys(pWindow);
 }
 
 static void onKeyboardKey(void *pData, wl_keyboard *pKeyboard, u32 serial, u32 timeMs, u32 key, u32 state)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    if (pWindow->pXkbState == nullptr)
+    const bool isPressed = (state == WL_KEYBOARD_KEY_STATE_PRESSED);
+    if (updateMoveKey(pWindow, key, isPressed) || (pWindow->pXkbState == nullptr))
     {
         return;
     }
 
     const u32 xkbKeycode = key + 8u;
     const xkb_keysym_t keysym = xkb_state_key_get_one_sym(pWindow->pXkbState, xkbKeycode);
-    const bool isPressed = (state == WL_KEYBOARD_KEY_STATE_PRESSED);
 
     if (keysym == XKB_KEY_Escape)
     {
