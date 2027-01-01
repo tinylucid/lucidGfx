@@ -37,7 +37,8 @@ GPU_CONSTEXPR u32 GpuShadingModeLodLevel = 4u;
 GPU_CONSTEXPR u32 GpuShadingModeMaterialId = 5u;
 GPU_CONSTEXPR u32 GpuShadingModeDepthPyramid = 6u;
 GPU_CONSTEXPR u32 GpuShadingModeBaseColor = 7u;
-GPU_CONSTEXPR u32 GpuShadingModeCount = 8u;
+GPU_CONSTEXPR u32 GpuShadingModeLightCount = 8u;
+GPU_CONSTEXPR u32 GpuShadingModeCount = 9u;
 
 GPU_CONSTEXPR u32 GpuInvalidTexture = 0xFFFFFFFFu;
 GPU_CONSTEXPR u32 GpuSamplerMaterial = 0u; // Index into the sampler heap.
@@ -50,8 +51,15 @@ GPU_CONSTEXPR u32 GpuPyramidTileSize = 1u << GpuPyramidTileShift;
 GPU_CONSTEXPR u32 GpuPyramidMaxTilesPerAxis = 64u;
 GPU_CONSTEXPR u32 GpuPyramidMaxMips = 11u; // One texel covers all tiles.
 
+// The view is divided into clusters: tiles of pixels, and slices that get deeper with the distance. Each cluster has a
+// bit for every light, set if the light may reach it.
+GPU_CONSTEXPR u32 GpuLightTileSize = 64u;
+GPU_CONSTEXPR u32 GpuLightSliceCount = 32u;
+GPU_CONSTEXPR u32 GpuLightCullGroupSize = 64u;
+
 // GpuMeshPassParams::flags bits.
 GPU_CONSTEXPR u32 GpuMeshPassFlagTestPreviousPyramid = 1u << 0u;
+GPU_CONSTEXPR u32 GpuMeshPassFlagTestAllLights = 1u << 1u; // Ignores the light clusters.
 
 GPU_CONSTEXPR u32 GpuCullPhaseCount = 2u;
 
@@ -230,6 +238,14 @@ struct GPU_ALIGN(16) GpuMaterial
     u32 pad2;
 };
 
+// 48 bytes: see AssetPakLight.
+struct GPU_ALIGN(16) GpuLight
+{
+    GpuFloat4 positionAndRange; // Camera-relative.
+    GpuFloat4 intensityAndSpotScale;
+    GpuFloat4 directionAndSpotOffset;
+};
+
 // 80 bytes: localToRelative holds the rows of the 3x4 transform from mesh space to camera-relative world space
 // (uniform scale, rotation and translation only).
 struct GPU_ALIGN(16) GpuInstanceData
@@ -311,7 +327,7 @@ struct GPU_ALIGN(16) GpuDepthPyramidParams
     GPU_PTR(u32) finishedGroupCountBda;
 };
 
-// 432 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
+// 496 bytes: root params shared by the culling, visibility and shading passes, passed via BDA pointer.
 struct GPU_ALIGN(16) GpuMeshPassParams
 {
     GPU_PTR(GpuInstanceData) instancesBda;
@@ -338,7 +354,16 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     GpuOcclusionView currentView;
     GpuOcclusionView previousView;
     GPU_PTR(GpuMaterial) materialsBda;
-    u64 pad1;
+    GPU_PTR(GpuLight) lightsBda;
+    GPU_PTR(u32) lightMasksBda; // For every cluster, one bit per light. Ordered by tile column, tile row and slice.
+    u32 lightCount;
+    float exposure; // Scales luminance to what the tone curve expects.
+    float lightSliceScale; // Slice = log2(view depth) * scale + bias.
+    float lightSliceBias;
+    u32 pad1;
+    u32 pad2;
+    GpuFloat4 sunDirection;   // Unit vector towards the sun.
+    GpuFloat4 sunIlluminance; // Linear color in lux. w = luminance of the color, to light the sky with.
 };
 
 // 32 bytes: single GPU-driven debug text glyph or solid rectangle (glyphIndex == 0xFFFFFFFF).
@@ -404,8 +429,9 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuCullingState) == 224u, "GpuCullingState must be 224 bytes.");
     static_assert(sizeof(GpuOcclusionView) == 64u, "GpuOcclusionView must be 64 bytes.");
     static_assert(sizeof(GpuDepthPyramidParams) == 48u, "GpuDepthPyramidParams must be 48 bytes.");
-    static_assert(sizeof(GpuMeshPassParams) == 432u, "GpuMeshPassParams must be 432 bytes.");
+    static_assert(sizeof(GpuMeshPassParams) == 496u, "GpuMeshPassParams must be 496 bytes.");
     static_assert(sizeof(GpuMaterial) == 80u, "GpuMaterial must be 80 bytes.");
+    static_assert(sizeof(GpuLight) == 48u, "GpuLight must be 48 bytes.");
     static_assert(sizeof(GpuCullTask) == 16u, "GpuCullTask must be 16 bytes.");
     static_assert(sizeof(GpuDebugTextGlyph) == 32u, "GpuDebugTextGlyph must be 32 bytes.");
     static_assert(sizeof(GpuDebugTextParams) == 32u, "GpuDebugTextParams must be 32 bytes.");

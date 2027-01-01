@@ -108,13 +108,13 @@
 
   Culling sorts clusters into three bins with one indirect draw each per phase: opaque, alpha-masked (fragment `discard`), and transparent. Transparent clusters write neither depth nor the vis buffer, so they never occlude; they are blended after shading, unsorted.
 
-* \[ \] **Clustered Compute Shading:**
+* \[x\] **Clustered Compute Shading:**
 
   * \[x\] Implement analytic perspective-correct barycentrics and screen-space UV partial derivatives (`du/dx`, `du/dy`, `dv/dx`, `dv/dy`) in the compute shader, feeding `SampleGrad()` via descriptor heap indices.
 
-  * \[ \] Cook the `KHR_lights_punctual` lights of the scene into the `.pak`, upload them camera-relative, and add exposure, as their intensities are physical.
+  * \[x\] Cook the `KHR_lights_punctual` lights of the scene into the `.pak`, upload them camera-relative, and add exposure, as their intensities are physical. The exposure follows the brightness of the sun instead of the image, so it needs no history. The sky is still a placeholder that scales with the sun.
 
-  * \[ \] Add a compute pass that writes one light bitmask per cluster (`64x64` pixels, 32 logarithmic depth slices). Clusters need no depth buffer, and one list serves opaque and transparent surfaces alike. In a prototype at 4K with the 96 lights of the Bistro, culling, shading and transparent surfaces took 1.16 ms with clusters, 1.25 ms with `16x16` tiles and depth bounds, and 3.41 ms with a loop over all lights. The loop stays as a debug mode that shows the reference image.
+  * \[x\] Add a compute pass that writes one light bitmask per cluster (`64x64` pixels, 32 logarithmic depth slices). Clusters need no depth buffer, and one list serves opaque and transparent surfaces alike. In a prototype at 4K with the 96 lights of the Bistro, culling, shading and transparent surfaces took 1.16 ms with clusters, 1.25 ms with `16x16` tiles and depth bounds, and 3.41 ms with a loop over all lights. The loop stays as a switch in the debug UI that shows the reference image.
 
 * \[ \] **Anti-Aliasing without History:** rasterize the visibility buffer with 4x MSAA and shade every cluster in a pixel once. There is no G-buffer that would have to hold the extra samples, and only 6% of the pixels in the Bistro contain more than one cluster.
 

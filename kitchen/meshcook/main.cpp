@@ -75,8 +75,9 @@ static bool cookScene(const char *pInput, const char *pOutput, bool showStats)
 
     if (showStats)
     {
-        printf("%s: %zu meshes, %zu materials, %zu instances, %.2f MiB\n", pOutput, scene.meshes.size(),
-               scene.materials.size(), scene.instances.size(), static_cast<f64>(pak.size()) / (1024.0 * 1024.0));
+        printf("%s: %zu meshes, %zu materials, %zu instances, %zu lights%s, %.2f MiB\n", pOutput,
+               scene.meshes.size(), scene.materials.size(), scene.instances.size(), scene.lights.size(),
+               scene.hasSun ? " and a sun" : "", static_cast<f64>(pak.size()) / (1024.0 * 1024.0));
         printf("  unique: %llu source triangles, %llu meshlets in all LODs\n",
                static_cast<unsigned long long>(stats.uniqueTriangleCount),
                static_cast<unsigned long long>(stats.uniqueMeshletCount));

@@ -81,7 +81,7 @@ static constexpr const char *ShaderDirs[] =
 #endif
 };
 
-static constexpr u32 MaxShadersPerSet = 9u;
+static constexpr u32 MaxShadersPerSet = 10u;
 
 enum class ShaderSet : u32
 {
@@ -105,7 +105,8 @@ static constexpr ShaderSetInfo ShaderSetLut[static_cast<u32>(ShaderSet::Count)] 
     { "triangle", { "triangle.vert.shdr", "triangle.frag.shdr" }, 2u },
     { "meshPass", { "clusterCull.comp.shdr", "clusterRetest.comp.shdr", "depthPyramid.comp.shdr",
                     "visibility.mesh.shdr", "visibility.frag.shdr", "visibilityMasked.mesh.shdr",
-                    "visibilityMasked.frag.shdr", "visibilityShade.comp.shdr", "transparent.frag.shdr" }, 9u },
+                    "visibilityMasked.frag.shdr", "visibilityShade.comp.shdr", "transparent.frag.shdr",
+                    "lightCull.comp.shdr" }, 10u },
     { "debugText", { "debugText.vert.shdr", "debugText.frag.shdr" }, 2u },
     { "debugUi", { "debugUi.vert.shdr", "debugUi.frag.shdr" }, 2u }
 };
@@ -171,6 +172,9 @@ struct App
     u32 shadingMode = GpuShadingModeLit;
     f32 lodErrorPixels = DefaultLodErrorPixels;
     u32 debugPyramidMip = 0u;
+    f32 sunScale = 1.0f;
+    f32 exposureStops = 0.0f;
+    bool isLightCullingEnabled = true;
     bool isOcclusionEnabled = true;
     bool isCullingFrozen = false;
     u64 lastSceneUpdateNs = 0u;
@@ -477,6 +481,7 @@ static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders)
     result.maskedFragment = shaders.stages[6];
     result.visibilityShade = shaders.stages[7];
     result.transparentFragment = shaders.stages[8];
+    result.lightCull = shaders.stages[9];
     return result;
 }
 
@@ -577,6 +582,9 @@ static void updateDebugUi(App *pApp)
     settings.lodErrorPixels = pApp->lodErrorPixels;
     settings.presentMode = static_cast<u32>(pApp->paceMode);
     settings.debugPyramidMip = pApp->debugPyramidMip;
+    settings.sunScale = pApp->sunScale;
+    settings.exposureStops = pApp->exposureStops;
+    settings.isLightCullingEnabled = pApp->isLightCullingEnabled;
     settings.isOcclusionEnabled = pApp->isOcclusionEnabled;
     settings.isCullingFrozen = pApp->isCullingFrozen;
     settings.isTurntableEnabled = !pApp->camera.isUserControlled;
@@ -585,6 +593,9 @@ static void updateDebugUi(App *pApp)
     pApp->shadingMode = settings.shadingMode;
     pApp->lodErrorPixels = settings.lodErrorPixels;
     pApp->debugPyramidMip = settings.debugPyramidMip;
+    pApp->sunScale = settings.sunScale;
+    pApp->exposureStops = settings.exposureStops;
+    pApp->isLightCullingEnabled = settings.isLightCullingEnabled;
     pApp->isOcclusionEnabled = settings.isOcclusionEnabled;
     pApp->isCullingFrozen = settings.isCullingFrozen;
     pApp->camera.isUserControlled = !settings.isTurntableEnabled;
@@ -623,6 +634,7 @@ static DebugUiStats buildDebugUiStats(const App &app, DebugUiPassTime *pPassTime
     stats.totalClusterCount = app.meshPass.totals.clusterCount;
     stats.sourceTriangleCount = app.meshPass.totals.sourceTriangleCount;
     stats.lodLevelCount = app.meshPass.totals.lodLevelCount;
+    stats.lightCount = app.meshPass.lightCount;
     stats.textureCount = app.meshPass.textures.textureCount;
     stats.textureSizeBytes = app.meshPass.textures.sizeBytes;
     stats.ppPresentModeNames = PresentModeNames;
@@ -861,6 +873,9 @@ static void renderMeshes(App *pApp, FramePassRecorder *pRecorder, const GfxRende
     drawDesc.shadingMode = pApp->shadingMode;
     drawDesc.lodErrorPixels = pApp->lodErrorPixels;
     drawDesc.debugPyramidMip = pApp->debugPyramidMip;
+    drawDesc.sunScale = pApp->sunScale;
+    drawDesc.exposureStops = pApp->exposureStops;
+    drawDesc.isLightCullingEnabled = pApp->isLightCullingEnabled;
     drawDesc.isOcclusionEnabled = pApp->isOcclusionEnabled;
     drawDesc.isCullingFrozen = pApp->isCullingFrozen;
 

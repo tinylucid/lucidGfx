@@ -19,6 +19,7 @@ constexpr u32 MeshPassMaxInstances = 16384u;
 constexpr u32 MeshPassMaxCullTasks = 65535u; // Largest dispatch that every device supports.
 constexpr u32 MeshPassMaxVisibleClusters = 1u << 20u;
 constexpr u32 MeshPassMaxMaterials = 1024u;
+constexpr u32 MeshPassMaxLights = 1024u;
 
 struct MeshPassInstance
 {
@@ -48,6 +49,9 @@ struct MeshPassDrawDesc
     u32 shadingMode; // GpuShadingMode*
     f32 lodErrorPixels; // Largest LOD error to accept on screen; 0 draws the source triangles.
     u32 debugPyramidMip; // Shown by GpuShadingModeDepthPyramid.
+    f32 sunScale; // Dims the sun and the sky. The exposure follows, down to the brightness of artificial light.
+    f32 exposureStops; // On top of that.
+    bool isLightCullingEnabled; // Otherwise, every pixel tests all lights, with the same result.
     bool isOcclusionEnabled;
     bool isCullingFrozen; // Keeps drawing the clusters of the last frame, wherever the camera goes.
 };
@@ -63,6 +67,7 @@ struct MeshPassShaders
     GfxShaderStage maskedFragment;
     GfxShaderStage visibilityShade;
     GfxShaderStage transparentFragment;
+    GfxShaderStage lightCull;
 };
 
 struct MeshPassPsos
@@ -74,6 +79,7 @@ struct MeshPassPsos
     GfxPso *pMasked;
     GfxPso *pShade;
     GfxPso *pTransparent;
+    GfxPso *pLightCull;
 };
 
 struct MeshPassMesh
@@ -117,8 +123,9 @@ struct MeshPassPyramidView
 //   3. A pyramid of the farthest depths is built.
 //   4. The retest list is tested against it, and what is visible after all is appended to the first list.
 //   5. More indirect draws add those clusters.
-//   6. A compute pass shades every pixel from the ids.
-//   7. Transparent clusters are blended over the image, in no particular order.
+//   6. The view is divided into light clusters, and each one gets a bit mask of the lights that reach it.
+//   7. A compute pass shades every pixel from the ids, with the lights of its light cluster.
+//   8. Transparent clusters are blended over the image, in no particular order.
 // The next frame reuses the pyramid. It lacks the clusters of step 5, which were too few in the Bistro to pay for a
 // rebuild. Heavier scenes may change that.
 struct MeshPass
@@ -139,6 +146,7 @@ struct MeshPass
     GfxGpuHeap retestClusterHeap{};
     GfxGpuHeap cullingStateHeap{};
     GfxGpuHeap pyramidTileHeap{};
+    GfxGpuHeap lightMaskHeap{}; // Depends on the targets. Empty without lights.
     GfxRenderView *pVisibilityTarget = nullptr;
     GfxRenderView *pDepthTarget = nullptr;
     GfxRenderView *pColorTarget = nullptr;
@@ -147,10 +155,14 @@ struct MeshPass
     MeshPassPyramidView pyramidView{};
     glm::uvec2 targetExtent{ 0u, 0u };
     MeshPassMesh *pMeshes = nullptr;
+    AssetPakLight *pLights = nullptr;
+    glm::vec3 sunDirection{ 0.0f }; // Towards the sun.
+    glm::vec3 sunIlluminance{ 0.0f };
     MeshPassTotals totals{};
     u32 fileCount = 0u;
     u32 meshCount = 0u;
     u32 instanceCount = 0u;
+    u32 lightCount = 0u;
     u32 cullTaskCount = 0u;
     u32 firstClusters[GpuCullBinCount]{}; // Start of every bin in the visible cluster list.
     bool hasClusters[GpuCullBinCount]{};
@@ -161,9 +173,9 @@ struct MeshPass
 void meshPassDestroy(MeshPass *pPass);
 // Appends a .meshbin to pPass->pMeshes and uploads it to VRAM. Blocks until the upload has finished.
 [[nodiscard]] bool meshPassAddMesh(MeshPass *pPass, const char *pMeshPath);
-// Does the same for all meshes of a .pak, and loads its materials and textures. Without the texture pak, the materials
-// only have their factors. Writes the instances to pOutInstances, which must hold MeshPassMaxInstances. Call at most
-// once.
+// Does the same for all meshes of a .pak, and loads its lights, materials and textures. Without the texture pak, the
+// materials only have their factors. Writes the instances to pOutInstances, which must hold MeshPassMaxInstances. Call
+// at most once.
 [[nodiscard]] bool meshPassAddScene(MeshPass *pPass, Arena *pArena, const char *pPakPath, const char *pTexturePakPath,
                                     MeshPassInstance *pOutInstances, u32 *pOutInstanceCount,
                                     MeshPassScene *pOutScene);

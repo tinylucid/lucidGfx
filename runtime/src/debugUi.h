@@ -53,6 +53,7 @@ struct DebugUiStats
     u32 renderedTriangleCount;
     u64 sourceTriangleCount;
     u32 lodLevelCount;
+    u32 lightCount; // Without the sun.
     u32 textureCount;
     u64 textureSizeBytes;
     const char *const *ppPresentModeNames;
@@ -66,6 +67,9 @@ struct DebugUiSettings
     f32 lodErrorPixels;
     u32 presentMode;
     u32 debugPyramidMip;
+    f32 sunScale;
+    f32 exposureStops;
+    bool isLightCullingEnabled;
     bool isOcclusionEnabled;
     bool isCullingFrozen;
     bool isTurntableEnabled;

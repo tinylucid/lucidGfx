@@ -12,6 +12,8 @@
 
 static constexpr f64 ShearTolerance = 1.0e-3;
 static constexpr f32 DielectricSpecular = 0.04f;
+static constexpr f32 EndIlluminance = 5.0f; // Lux at which lights without a range end, as those of the Bistro do.
+static constexpr f32 MinSpotCosDifference = 0.001f;
 static constexpr f64 StretchStep = 1.0e-4; // Stretches that round to the same step share a mesh.
 
 struct NodeTransform
@@ -42,6 +44,7 @@ static bool readAttribute(const cgltf_accessor *pAccessor, usize vertexCount, u3
                           std::vector<f32> *pOutValues);
 static bool addNodes(const cgltf_node &node, ImportState *pState);
 static void addCamera(const NodeTransform &transform, SourceScene *pOutScene);
+static bool addLight(const cgltf_node &node, SourceScene *pOutScene);
 static bool addInstance(const cgltf_mesh &mesh, usize primitiveIndex, const NodeTransform &transform,
                         ImportState *pState);
 static bool findOrAddMesh(const cgltf_mesh &mesh, usize primitiveIndex, const NodeTransform &transform,
@@ -309,6 +312,12 @@ static bool addNodes(const cgltf_node &node, ImportState *pState)
         }
     }
 
+    if ((node.light != nullptr) && !addLight(node, pState->pScene))
+    {
+        fprintf(stderr, "The light of node '%s' is invalid.\n", (node.name != nullptr) ? node.name : "");
+        return false;
+    }
+
     for (usize i = 0u; i < node.children_count; i += 1u)
     {
         if (!addNodes(*node.children[i], pState))
@@ -324,6 +333,61 @@ static void addCamera(const NodeTransform &transform, SourceScene *pOutScene)
     pOutScene->hasCamera = true;
     memcpy(pOutScene->cameraPosition, transform.position, sizeof(pOutScene->cameraPosition));
     memcpy(pOutScene->cameraRotation, transform.rotation, sizeof(pOutScene->cameraRotation));
+}
+
+// Lights shine along the -Z axis of their node. Its scale does not matter.
+static bool addLight(const cgltf_node &node, SourceScene *pOutScene)
+{
+    const cgltf_light &source = *node.light;
+    f32 matrix[16]; // Column-major.
+    cgltf_node_transform_world(&node, matrix);
+    const f32 axisLength = sqrtf((matrix[8] * matrix[8]) + (matrix[9] * matrix[9]) + (matrix[10] * matrix[10]));
+
+    AssetPakLight light{};
+    bool isValid = (axisLength > 0.0f) && isfinite(axisLength) && (source.range >= 0.0f) && isfinite(source.range);
+    for (u32 i = 0u; i < 3u; i += 1u)
+    {
+        light.position[i] = static_cast<f64>(matrix[12u + i]);
+        light.direction[i] = -matrix[8u + i] / axisLength;
+        light.intensity[i] = source.color[i] * source.intensity;
+        isValid = isValid && isfinite(light.position[i]) && isfinite(light.intensity[i]) &&
+                  (light.intensity[i] >= 0.0f);
+    }
+    if (!isValid)
+    {
+        return false;
+    }
+
+    const f32 maxIntensity = fmaxf(light.intensity[0], fmaxf(light.intensity[1], light.intensity[2]));
+    if (maxIntensity == 0.0f)
+    {
+        return true;
+    }
+
+    if (source.type == cgltf_light_type_directional)
+    {
+        if (pOutScene->hasSun)
+        {
+            fprintf(stderr, "Skipping light '%s', as there can only be one directional light.\n",
+                    (source.name != nullptr) ? source.name : "");
+            return true;
+        }
+        pOutScene->hasSun = true;
+        memcpy(pOutScene->sunDirection, light.direction, sizeof(pOutScene->sunDirection));
+        memcpy(pOutScene->sunIlluminance, light.intensity, sizeof(pOutScene->sunIlluminance));
+        return true;
+    }
+
+    light.range = (source.range > 0.0f) ? source.range : sqrtf(maxIntensity / EndIlluminance);
+    light.spotOffset = 1.0f;
+    if (source.type == cgltf_light_type_spot)
+    {
+        const f32 cosOuter = cosf(source.spot_outer_cone_angle);
+        light.spotScale = 1.0f / fmaxf(cosf(source.spot_inner_cone_angle) - cosOuter, MinSpotCosDifference);
+        light.spotOffset = -cosOuter * light.spotScale;
+    }
+    pOutScene->lights.push_back(light);
+    return true;
 }
 
 static bool addInstance(const cgltf_mesh &mesh, usize primitiveIndex, const NodeTransform &transform,

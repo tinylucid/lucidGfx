@@ -1,4 +1,4 @@
-#include "shaders/meshCommon.slang"
+#include "shaders/lightCommon.slang"
 
 // Reconstructs the surface behind a visibility buffer texel and lights it.
 
@@ -19,15 +19,24 @@ struct Surface
     float transmission;
     float3 normal;
     float3 toCamera;
+    float3 position; // Camera-relative.
+};
+
+// Before it is multiplied by the diffuse color, and after it is reflected by the specular one.
+struct ReceivedLight
+{
+    float3 diffuse;
+    float3 specular;
 };
 
 static const float Pi = 3.14159265f;
+static const uint LightCountLimit = 24u; // Of the light count view.
 
-// Placeholder lighting until there are light sources: a sun and a sky without shadows.
-static const float3 SunDirection = normalize(float3(0.4f, 0.6f, 0.7f));
-static const float3 SunRadiance = float3(3.2f, 3.0f, 2.7f);
-static const float3 SkyRadiance = float3(0.50f, 0.58f, 0.70f);
-static const float3 GroundRadiance = float3(0.22f, 0.20f, 0.18f);
+// Placeholder for indirect light: luminance of the sky and of what it lights from below, per lux of sunlight.
+static const float3 SkyLuminance = float3(0.050f, 0.058f, 0.070f);
+static const float3 GroundLuminance = float3(0.022f, 0.020f, 0.018f);
+
+static const float MinLightDistance2 = 0.01f; // Lights are not points, so nothing gets infinitely bright.
 
 static float3 hashColor(uint value)
 {
@@ -155,6 +164,8 @@ static Surface loadSurface(GpuMeshPassParams *pParams, float2 pixelCenter, uint 
     surface.transmission = material.transmission;
     surface.normal = normal;
     surface.toCamera = -normalize(rayDirection);
+    surface.position = (vertices[0].position * barycentrics.x) + (vertices[1].position * barycentrics.y) +
+                       (vertices[2].position * barycentrics.z);
     return surface;
 }
 
@@ -186,29 +197,115 @@ static float3 evaluateAmbientSpecular(Surface surface, float normalDotView)
     return (surface.specular * scaleAndBias.x) + scaleAndBias.y;
 }
 
-static float3 getAmbientRadiance(float3 direction)
+static float3 getAmbientLuminance(float3 direction)
 {
-    return lerp(GroundRadiance, SkyRadiance, (direction.y * 0.5f) + 0.5f);
+    return lerp(GroundLuminance, SkyLuminance, (direction.y * 0.5f) + 0.5f);
 }
 
-// Returns linear radiance. The diffuse part is scaled separately, as transparent surfaces let most of it through.
-static float3 lightSurface(Surface surface, float diffuseScale)
+// Irradiance is illuminance here, as all light is measured in photometric units.
+static void addLight(Surface surface, float3 lightDirection, float3 illuminance, inout ReceivedLight received)
 {
-    float normalDotLight = saturate(dot(surface.normal, SunDirection));
+    float normalDotLight = dot(surface.normal, lightDirection);
+    if (normalDotLight <= 0.0f)
+    {
+        return;
+    }
     float normalDotView = max(dot(surface.normal, surface.toCamera), 0.001f);
-    float3 diffuseLight = (SunRadiance * normalDotLight) + getAmbientRadiance(surface.normal);
-    float3 specularLight = (evaluateSpecular(surface, SunDirection, normalDotLight, normalDotView) * SunRadiance *
-                            (normalDotLight * Pi)) +
-                           (evaluateAmbientSpecular(surface, normalDotView) *
-                            getAmbientRadiance(reflect(-surface.toCamera, surface.normal)));
-    return (surface.diffuse * diffuseLight * diffuseScale) + specularLight + surface.emissive;
+    float3 surfaceIlluminance = illuminance * normalDotLight;
+    received.diffuse += surfaceIlluminance / Pi;
+    received.specular += evaluateSpecular(surface, lightDirection, normalDotLight, normalDotView) * surfaceIlluminance;
+}
+
+// Attenuation as defined by KHR_lights_punctual.
+static void addLocalLight(Surface surface, GpuLight light, inout ReceivedLight received)
+{
+    float3 toLight = light.positionAndRange.xyz - surface.position;
+    float distance2 = dot(toLight, toLight);
+    float range2 = light.positionAndRange.w * light.positionAndRange.w;
+    if (distance2 >= range2)
+    {
+        return;
+    }
+
+    float3 lightDirection = toLight / sqrt(max(distance2, MinLightDistance2));
+    float rangeRatio2 = distance2 / range2;
+    float spotFactor = saturate((dot(-lightDirection, light.directionAndSpotOffset.xyz) *
+                                 light.intensityAndSpotScale.w) + light.directionAndSpotOffset.w);
+    float attenuation = ((1.0f - (rangeRatio2 * rangeRatio2)) * spotFactor * spotFactor) /
+                        max(distance2, MinLightDistance2);
+    addLight(surface, lightDirection, light.intensityAndSpotScale.rgb * attenuation, received);
+}
+
+static void addLocalLights(GpuMeshPassParams *pParams, uint2 pixel, Surface surface, inout ReceivedLight received)
+{
+    if ((pParams->flags & GpuMeshPassFlagTestAllLights) != 0u)
+    {
+        for (uint i = 0u; i < pParams->lightCount; i++)
+        {
+            addLocalLight(surface, pParams->lightsBda[i], received);
+        }
+        return;
+    }
+
+    uint wordCount = getLightMaskWordCount(pParams);
+    uint clusterIndex = getLightClusterIndex(pParams, pixel, getViewDepth(pParams, surface.position));
+    for (uint word = 0u; word < wordCount; word++)
+    {
+        uint mask = pParams->lightMasksBda[(clusterIndex * wordCount) + word];
+        while (mask != 0u)
+        {
+            addLocalLight(surface, pParams->lightsBda[(word * 32u) + firstbitlow(mask)], received);
+            mask &= mask - 1u;
+        }
+    }
+}
+
+// Returns exposed luminance. The diffuse part is scaled separately, as transparent surfaces let most of it through.
+static float3 lightSurface(GpuMeshPassParams *pParams, uint2 pixel, Surface surface, float diffuseScale)
+{
+    float normalDotView = max(dot(surface.normal, surface.toCamera), 0.001f);
+    float skyIlluminance = pParams->sunIlluminance.w;
+    ReceivedLight received;
+    received.diffuse = getAmbientLuminance(surface.normal) * skyIlluminance;
+    received.specular = evaluateAmbientSpecular(surface, normalDotView) * skyIlluminance *
+                        getAmbientLuminance(reflect(-surface.toCamera, surface.normal));
+    addLight(surface, pParams->sunDirection.xyz, pParams->sunIlluminance.rgb, received);
+    addLocalLights(pParams, pixel, surface, received);
+    // Emission has no usable unit: taken literally, as cd/m^2, lamps would look switched off. Treating it as exposed
+    // already also keeps their color at night.
+    return (((surface.diffuse * received.diffuse * diffuseScale) + received.specular) * pParams->exposure) +
+           surface.emissive;
 }
 
 // Narkowicz' fit of the ACES curve, which rolls bright light off instead of clipping it.
-static float3 tonemap(float3 radiance)
+static float3 tonemap(float3 exposedLuminance)
 {
-    float3 color = radiance * 0.45f;
+    float3 color = exposedLuminance * 0.45f;
     return saturate((color * ((color * 2.51f) + 0.03f)) / ((color * ((color * 2.43f) + 0.59f)) + 0.14f));
+}
+
+static uint countTestedLights(GpuMeshPassParams *pParams, uint2 pixel, Surface surface)
+{
+    if ((pParams->flags & GpuMeshPassFlagTestAllLights) != 0u)
+    {
+        return pParams->lightCount;
+    }
+
+    uint wordCount = getLightMaskWordCount(pParams);
+    uint clusterIndex = getLightClusterIndex(pParams, pixel, getViewDepth(pParams, surface.position));
+    uint count = 0u;
+    for (uint word = 0u; word < wordCount; word++)
+    {
+        count += countbits(pParams->lightMasksBda[(clusterIndex * wordCount) + word]);
+    }
+    return count;
+}
+
+// From black without lights through blue, green and yellow to red for LightCountLimit and more.
+static float3 getLightCountColor(uint count)
+{
+    float heat = saturate(float(count) / float(LightCountLimit)) * 4.0f;
+    return saturate(float3(heat - 2.0f, min(heat - 1.0f, 4.0f - heat), min(heat, 2.0f - heat)));
 }
 
 static float3 getLodLevelColor(GpuMeshData mesh, uint meshletIndex)
@@ -236,6 +333,7 @@ static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, ui
     }
 
     Surface surface = loadSurface(pParams, pixelCenter, visibility);
+    uint2 pixel = uint2(pixelCenter);
     opacity = surface.alpha;
     switch (pParams->shadingMode)
     {
@@ -243,16 +341,18 @@ static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, ui
             return (surface.normal * 0.5f) + 0.5f;
         case GpuShadingModeBaseColor:
             return surface.diffuse;
+        case GpuShadingModeLightCount:
+            return getLightCountColor(countTestedLights(pParams, pixel, surface));
         case GpuShadingModeLodLevel:
             return getLodLevelColor(*cluster.groupBda, cluster.localClusterIndex) *
-                   (0.15f + (0.85f * saturate(dot(surface.normal, SunDirection))));
+                   (0.15f + (0.85f * saturate(dot(surface.normal, pParams->sunDirection.xyz))));
         default:
             break;
     }
 
     // Glass shows what is behind it, except where it reflects.
     float diffuseScale = 1.0f - surface.transmission;
-    float3 color = tonemap(lightSurface(surface, diffuseScale));
+    float3 color = tonemap(lightSurface(pParams, pixel, surface, diffuseScale));
     if (surface.transmission > 0.0f)
     {
         float grazing = pow(1.0f - saturate(dot(surface.normal, surface.toCamera)), 5.0f);

@@ -51,7 +51,7 @@ constexpr u32 AssetMagicTexturePak = 0x4B415054u; // 'TPAK'
 
 constexpr u32 AssetFormatVersionShdr = 2u;
 constexpr u32 AssetFormatVersionMesh = 3u;
-constexpr u32 AssetFormatVersionPak = 2u;
+constexpr u32 AssetFormatVersionPak = 3u;
 constexpr u32 AssetFormatVersionTexturePak = 1u;
 
 constexpr u32 AssetDiskAlignmentBytes = 4096u;
@@ -173,6 +173,21 @@ struct alignas(16) AssetPakInstance
 
 static_assert(sizeof(AssetPakInstance) == 64u, "AssetPakInstance must be 64 bytes.");
 
+// A point or spot light. Towards a point at an angle to the direction, the intensity is multiplied by
+// saturate(cos(angle) * spotScale + spotOffset)^2. Point lights have a scale of 0 and an offset of 1.
+struct alignas(16) AssetPakLight
+{
+    f64 position[3];
+    f32 range; // The light fades out towards this distance.
+    f32 spotScale;
+    f32 intensity[3]; // Linear color in candela.
+    f32 spotOffset;
+    f32 direction[3]; // Unit vector, away from the light.
+    u32 reserved;
+};
+
+static_assert(sizeof(AssetPakLight) == 64u, "AssetPakLight must be 64 bytes.");
+
 // A scene. Offsets are relative to the start of the file.
 struct alignas(16) AssetPakHeader
 {
@@ -180,6 +195,7 @@ struct alignas(16) AssetPakHeader
     u64 meshesOffsetBytes;
     u64 materialsOffsetBytes;
     u64 instancesOffsetBytes;
+    u64 lightsOffsetBytes;
     u64 meshBlobsOffsetBytes; // All mesh blobs are in one contiguous range from here to the end of the file.
     u32 meshCount;
     u32 materialCount;
@@ -190,10 +206,14 @@ struct alignas(16) AssetPakHeader
     f32 cameraRotation[4]; // Unit quaternion, xyzw. The camera looks along its -Z axis.
     f32 boundsRadius;
     u32 textureCount; // In the texture pak of the same scene.
+    u32 lightCount; // Without the sun.
+    u32 hasSun;
+    f32 sunDirection[3]; // Unit vector, away from the sun.
+    f32 sunIlluminance[3]; // Linear color in lux.
     u32 reserved[2];
 };
 
-static_assert(sizeof(AssetPakHeader) == 160u, "AssetPakHeader must be 160 bytes.");
+static_assert(sizeof(AssetPakHeader) == 208u, "AssetPakHeader must be 208 bytes.");
 
 enum class AssetTextureFormat : u32
 {

@@ -32,6 +32,8 @@ bool pakBuild(const SourceScene &scene, std::vector<u8> *pOutPak, PakStats *pOut
                                                AssetGpuAlignmentBytes, &cursorBytes);
     header.instancesOffsetBytes = placeSection(scene.instances.size() * sizeof(AssetPakInstance),
                                                AssetGpuAlignmentBytes, &cursorBytes);
+    header.lightsOffsetBytes = placeSection(scene.lights.size() * sizeof(AssetPakLight), AssetGpuAlignmentBytes,
+                                            &cursorBytes);
 
     std::vector<AssetPakMesh> pakMeshes;
     for (const std::vector<u8> &blob : meshBlobs)
@@ -53,8 +55,12 @@ bool pakBuild(const SourceScene &scene, std::vector<u8> *pOutPak, PakStats *pOut
     header.instanceCount = static_cast<u32>(scene.instances.size());
     header.hasCamera = scene.hasCamera ? 1u : 0u;
     header.textureCount = scene.textureCount;
+    header.lightCount = static_cast<u32>(scene.lights.size());
+    header.hasSun = scene.hasSun ? 1u : 0u;
     memcpy(header.cameraPosition, scene.cameraPosition, sizeof(header.cameraPosition));
     memcpy(header.cameraRotation, scene.cameraRotation, sizeof(header.cameraRotation));
+    memcpy(header.sunDirection, scene.sunDirection, sizeof(header.sunDirection));
+    memcpy(header.sunIlluminance, scene.sunIlluminance, sizeof(header.sunIlluminance));
     computeBounds(scene, meshHeaders, &header);
 
     pOutPak->assign(cursorBytes, 0u);
@@ -65,6 +71,10 @@ bool pakBuild(const SourceScene &scene, std::vector<u8> *pOutPak, PakStats *pOut
            scene.materials.size() * sizeof(AssetPakMaterial));
     memcpy(pBytes + header.instancesOffsetBytes, scene.instances.data(),
            scene.instances.size() * sizeof(AssetPakInstance));
+    if (!scene.lights.empty())
+    {
+        memcpy(pBytes + header.lightsOffsetBytes, scene.lights.data(), scene.lights.size() * sizeof(AssetPakLight));
+    }
     for (usize i = 0u; i < meshBlobs.size(); i += 1u)
     {
         memcpy(pBytes + pakMeshes[i].offsetBytes, meshBlobs[i].data(), meshBlobs[i].size());

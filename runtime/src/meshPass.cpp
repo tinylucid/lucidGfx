@@ -2,6 +2,7 @@
 #include "shared/gpuAbi.h"
 
 #include <glm/common.hpp>
+#include <glm/exponential.hpp>
 #include <glm/geometric.hpp>
 #include <glm/gtc/round.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -11,7 +12,14 @@
 static constexpr GfxFormat VisibilityFormat = GfxFormat::R32Uint;
 static constexpr GfxFormat ColorFormat = GfxFormat::Rgba16Float;
 static constexpr GfxFormat PyramidFormat = GfxFormat::R32Float;
+static constexpr f32 ExposedIlluminance = 10.0f; // What the brightest light is exposed to, for the tone curve.
+static constexpr f32 ArtificialIlluminance = 50.0f; // Lux. The exposure does not adapt to anything darker.
+static constexpr f32 LightSliceDepthRatio = 400.0f; // Between the far ends of the last and the first light slice.
 static constexpr u32 MaxPyramidViewSize = GpuPyramidTileSize * GpuPyramidMaxTilesPerAxis;
+
+// A hazy day, for meshes without a scene.
+static constexpr glm::vec3 DefaultSunDirection{ 0.398f, 0.597f, 0.697f };
+static constexpr glm::vec3 DefaultSunIlluminance{ 7200.0f, 6750.0f, 6075.0f };
 
 static_assert(GpuSamplerMaterial == static_cast<u32>(GfxSampler::AnisotropicRepeat), "Sampler index mismatch.");
 static_assert(MeshPassMaxVisibleClusters <= GpuVisibilityMaxClusters, "Cluster indices must fit the texel.");
@@ -23,6 +31,7 @@ struct FrameConstants
     GpuMeshPassParams params[GpuCullDrawCount];
     GpuDepthPyramidParams pyramidParams;
     GpuCullingState cullingState;
+    GpuLight lights[MeshPassMaxLights];
     GpuInstanceData instances[MeshPassMaxInstances];
 };
 
@@ -33,6 +42,7 @@ static bool validatePakHeader(const AssetPakHeader &header, u64 fileSizeBytes);
 static bool addPakMeshes(MeshPass *pPass, const u8 *pFileBytes, const AssetPakHeader &header);
 static bool readPakInstances(const MeshPass &pass, const u8 *pFileBytes, const AssetPakHeader &header,
                              u32 firstMesh, MeshPassInstance *pOutInstances);
+static bool readPakLights(MeshPass *pPass, const u8 *pFileBytes, const AssetPakHeader &header);
 static void writePakMaterials(MeshPass *pPass, const AssetPakMaterial *pMaterials, u32 materialCount);
 static GpuMaterial makeDefaultMaterial();
 static u32 getTextureIndex(const TexturePak &textures, u32 texture);
@@ -43,17 +53,23 @@ static bool isSectionValid(const AssetBlobHeader &blob, u64 offsetBytes, u64 cou
 static bool uploadGeometry(MeshPass *pPass, const GfxGpuHeap *pStagingHeap, u64 offsetBytes, u64 sizeBytes);
 static void destroyTargets(MeshPass *pPass);
 static bool createDepthPyramid(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent);
+static bool createLightMasks(MeshPass *pPass, glm::uvec2 extent);
+static u32 getLightClusterCount(glm::uvec2 extent);
 static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u32 frameSlot, bool usesPyramid);
 static void writePyramidParams(const MeshPass &pass, const GfxGpuHeap &frameHeap, FrameConstants *pConstants);
 static GpuCullingState makeInitialCullingState(const MeshPass &pass);
 static GpuOcclusionView makeOcclusionView(const glm::mat4 &relativeToClip);
 static void writeViewParams(const MeshPass &pass, const MeshPassDrawDesc &desc, GpuMeshPassParams *pOutParams);
+static void writeLightParams(const MeshPass &pass, const MeshPassDrawDesc &desc, const GfxGpuHeap &frameHeap,
+                             FrameConstants *pConstants, GpuMeshPassParams *pOutParams);
+static GpuLight buildLight(const AssetPakLight &light, const glm::dvec3 &cameraPosition);
 static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassInstance &instance,
                                      const glm::dvec3 &cameraPosition);
 static void cullClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
 static void retestClusters(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
 static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, u32 phase);
 static void buildDepthPyramid(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
+static void cullLights(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
 static void drawTransparent(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot);
 static void drawBin(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot, u32 phase, u32 bin);
 static u64 getParamsAddress(const MeshPass &pass, u32 frameSlot, u32 drawIndex);
@@ -64,6 +80,7 @@ static const AssetPakHeader *asPakHeader(const u8 *pBytes);
 static const AssetPakMesh *asPakMeshes(const u8 *pBytes);
 static const AssetPakMaterial *asPakMaterials(const u8 *pBytes);
 static const AssetPakInstance *asPakInstances(const u8 *pBytes);
+static const AssetPakLight *asPakLights(const u8 *pBytes);
 static GpuMeshData *asMeshData(u8 *pBytes);
 static GpuCullTask *asCullTasks(u8 *pBytes);
 static GpuMaterial *asMaterials(u8 *pBytes);
@@ -81,7 +98,11 @@ bool meshPassCreate(GfxDevice *pDevice, Arena *pArena, const MeshPassShaders *pS
 
     pOutPass->pMeshes = static_cast<MeshPassMesh*>(arenaAlloc(pArena, sizeof(MeshPassMesh) * MeshPassMaxMeshes,
                                                               alignof(MeshPassMesh)));
-    ok = ok && (pOutPass->pMeshes != nullptr);
+    pOutPass->pLights = static_cast<AssetPakLight*>(arenaAlloc(pArena, sizeof(AssetPakLight) * MeshPassMaxLights,
+                                                               alignof(AssetPakLight)));
+    pOutPass->sunDirection = DefaultSunDirection;
+    pOutPass->sunIlluminance = DefaultSunIlluminance;
+    ok = ok && (pOutPass->pMeshes != nullptr) && (pOutPass->pLights != nullptr);
 
     pOutPass->meshDataHeap = gfxCreateGpuHeap(pDevice, sizeof(GpuMeshData) * MeshPassMaxMeshes,
                                               GfxMemoryType::CpuVisible);
@@ -135,6 +156,7 @@ static bool createPsos(GfxDevice *pDevice, const MeshPassShaders &shaders, MeshP
     psos.pDepthPyramid = gfxCreateComputePso(pDevice, &shaders.depthPyramid);
     psos.pVisibility = gfxCreateGraphicsPso(pDevice, &visibilityDesc);
     psos.pShade = gfxCreateComputePso(pDevice, &shaders.visibilityShade);
+    psos.pLightCull = gfxCreateComputePso(pDevice, &shaders.lightCull);
 
     GfxGraphicsPsoDesc maskedDesc = visibilityDesc;
     maskedDesc.mesh = shaders.maskedMesh;
@@ -152,7 +174,7 @@ static bool createPsos(GfxDevice *pDevice, const MeshPassShaders &shaders, MeshP
     psos.pTransparent = gfxCreateGraphicsPso(pDevice, &transparentDesc);
     if ((psos.pClusterCull == nullptr) || (psos.pClusterRetest == nullptr) || (psos.pDepthPyramid == nullptr) ||
         (psos.pVisibility == nullptr) || (psos.pMasked == nullptr) || (psos.pShade == nullptr) ||
-        (psos.pTransparent == nullptr))
+        (psos.pTransparent == nullptr) || (psos.pLightCull == nullptr))
     {
         destroyPsos(&psos);
         return false;
@@ -171,6 +193,7 @@ static void destroyPsos(MeshPassPsos *pPsos)
     gfxDestroyPso(pPsos->pMasked);
     gfxDestroyPso(pPsos->pShade);
     gfxDestroyPso(pPsos->pTransparent);
+    gfxDestroyPso(pPsos->pLightCull);
     *pPsos = MeshPassPsos{};
 }
 
@@ -279,7 +302,8 @@ bool meshPassAddScene(MeshPass *pPass, Arena *pArena, const char *pPakPath, cons
             platformLogError("Drawing the scene without textures.");
         }
         writePakMaterials(pPass, asPakMaterials(pFileBytes + header.materialsOffsetBytes), header.materialCount);
-        ok = readPakInstances(*pPass, pFileBytes, header, firstMesh, pOutInstances);
+        ok = readPakInstances(*pPass, pFileBytes, header, firstMesh, pOutInstances) &&
+             readPakLights(pPass, pFileBytes, header);
     }
     gfxDestroyGpuHeap(&stagingHeap);
     if (!ok)
@@ -342,6 +366,8 @@ static bool validatePakHeader(const AssetPakHeader &header, u64 fileSizeBytes)
                           sizeof(AssetPakMaterial)) &&
            isSectionValid(header.blob, header.instancesOffsetBytes, header.instanceCount,
                           sizeof(AssetPakInstance)) &&
+           (header.lightCount <= MeshPassMaxLights) &&
+           isSectionValid(header.blob, header.lightsOffsetBytes, header.lightCount, sizeof(AssetPakLight)) &&
            (header.meshBlobsOffsetBytes < fileSizeBytes);
 }
 
@@ -401,6 +427,30 @@ static bool readPakInstances(const MeshPass &pass, const u8 *pFileBytes, const A
         instance.flags = isDoubleSided ? GpuInstanceFlagDoubleSided : 0u;
         instance.cullBin = chooseCullBin(pass.textures, material);
         pOutInstances[i] = instance;
+    }
+    return true;
+}
+
+static bool readPakLights(MeshPass *pPass, const u8 *pFileBytes, const AssetPakHeader &header)
+{
+    const AssetPakLight *pSources = asPakLights(pFileBytes + header.lightsOffsetBytes);
+    for (u32 i = 0u; i < header.lightCount; i += 1u)
+    {
+        const AssetPakLight source = pSources[i];
+        if (!(source.range > 0.0f))
+        {
+            return false;
+        }
+        pPass->pLights[i] = source;
+    }
+    pPass->lightCount = header.lightCount;
+
+    // Scenes without any light keep the default sun.
+    if ((header.hasSun != 0u) || (header.lightCount > 0u))
+    {
+        pPass->sunDirection = -glm::vec3(header.sunDirection[0], header.sunDirection[1], header.sunDirection[2]);
+        pPass->sunIlluminance = glm::vec3(header.sunIlluminance[0], header.sunIlluminance[1],
+                                          header.sunIlluminance[2]);
     }
     return true;
 }
@@ -656,7 +706,8 @@ bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 ext
     pPass->pColorTarget = gfxCreateTexture(pPass->pDevice, pCommands, &colorDesc);
 
     if ((pPass->pVisibilityTarget == nullptr) || (pPass->pDepthTarget == nullptr) ||
-        (pPass->pColorTarget == nullptr) || !createDepthPyramid(pPass, pCommands, extent))
+        (pPass->pColorTarget == nullptr) || !createDepthPyramid(pPass, pCommands, extent) ||
+        !createLightMasks(pPass, extent))
     {
         platformLogError("Failed to create the mesh pass render targets.");
         destroyTargets(pPass);
@@ -693,8 +744,28 @@ static bool createDepthPyramid(MeshPass *pPass, GfxCommandBuffer *pCommands, glm
     return pPass->pDepthPyramid != nullptr;
 }
 
+static bool createLightMasks(MeshPass *pPass, glm::uvec2 extent)
+{
+    if (pPass->lightCount == 0u)
+    {
+        return true;
+    }
+
+    const u64 wordCount = (pPass->lightCount + 31u) / 32u;
+    pPass->lightMaskHeap = gfxCreateGpuHeap(pPass->pDevice, getLightClusterCount(extent) * wordCount * sizeof(u32),
+                                            GfxMemoryType::GpuOnly);
+    return pPass->lightMaskHeap.gpuAddress != 0u;
+}
+
+static u32 getLightClusterCount(glm::uvec2 extent)
+{
+    const glm::uvec2 tileCount = (extent + (GpuLightTileSize - 1u)) / GpuLightTileSize;
+    return tileCount.x * tileCount.y * GpuLightSliceCount;
+}
+
 static void destroyTargets(MeshPass *pPass)
 {
+    gfxDestroyGpuHeap(&pPass->lightMaskHeap);
     gfxDestroyTexture(pPass->pDepthPyramid);
     pPass->pDepthPyramid = nullptr;
     pPass->pyramidMipCount = 0u;
@@ -761,6 +832,14 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
         framePassEnd(pRecorder);
     }
 
+    if (pDesc->isLightCullingEnabled && (pPass->lightCount > 0u))
+    {
+        // Needs no barrier, as it only reads what the host has written.
+        framePassBegin(pRecorder, FramePass::LightCull);
+        cullLights(*pPass, pCommands, slot);
+        framePassEnd(pRecorder);
+    }
+
     framePassBegin(pRecorder, FramePass::Shade);
     gfxBarrier(pCommands, GfxStageCompute | GfxStageRaster, GfxStageCompute);
     shadeVisibility(*pPass, pCommands, slot);
@@ -810,14 +889,14 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u
     params.retestClustersBda = pPass->retestClusterHeap.gpuAddress;
     params.materialsBda = pPass->materialHeap.gpuAddress;
     writeViewParams(*pPass, desc, &params);
+    writeLightParams(*pPass, desc, frameHeap, pConstants, &params);
 
     if (usesPyramid)
     {
         params.pyramidTextureIndex = gfxGetSampledIndex(pPass->pDepthPyramid);
         params.pyramidMipCount = pPass->pyramidMipCount;
         params.debugPyramidMip = desc.debugPyramidMip;
-        params.flags = pPass->pyramidView.isValid ? GpuMeshPassFlagTestPreviousPyramid : 0u;
-        params.currentView = makeOcclusionView(desc.relativeToClip);
+        params.flags |= pPass->pyramidView.isValid ? GpuMeshPassFlagTestPreviousPyramid : 0u;
         params.previousView = pPass->pyramidView.view;
         params.previousView.cameraOffset = toGpuFloat4(
             glm::vec4(glm::vec3(desc.cameraPosition - pPass->pyramidView.cameraPosition), 0.0f));
@@ -911,6 +990,51 @@ static void writeViewParams(const MeshPass &pass, const MeshPassDrawDesc &desc, 
     const f32 pixelsAtUnitDistance = projectionScaleY * 0.5f * static_cast<f32>(pass.targetExtent.y);
     pOutParams->lodErrorPerDistance = desc.lodErrorPixels / pixelsAtUnitDistance;
     pOutParams->nearPlaneDistance = rows[2].w;
+    pOutParams->currentView = makeOcclusionView(desc.relativeToClip);
+}
+
+// Also needs the view parameters.
+static void writeLightParams(const MeshPass &pass, const MeshPassDrawDesc &desc, const GfxGpuHeap &frameHeap,
+                             FrameConstants *pConstants, GpuMeshPassParams *pOutParams)
+{
+    const GpuFloat4 &viewDirection = pOutParams->currentView.forward;
+    const glm::vec3 forward(viewDirection.x, viewDirection.y, viewDirection.z);
+    f32 maxDepth = pOutParams->nearPlaneDistance * LightSliceDepthRatio;
+    for (u32 i = 0u; i < pass.lightCount; i += 1u)
+    {
+        const GpuLight light = buildLight(pass.pLights[i], desc.cameraPosition);
+        const glm::vec3 position(light.positionAndRange.x, light.positionAndRange.y, light.positionAndRange.z);
+        maxDepth = glm::max(maxDepth, glm::dot(position, forward) + light.positionAndRange.w);
+        pConstants->lights[i] = light;
+    }
+    pOutParams->lightsBda = frameHeap.gpuAddress + offsetof(FrameConstants, lights);
+    pOutParams->lightMasksBda = pass.lightMaskHeap.gpuAddress;
+    pOutParams->lightCount = pass.lightCount;
+    pOutParams->flags |= desc.isLightCullingEnabled ? 0u : GpuMeshPassFlagTestAllLights;
+
+    // The slices end where the light that reaches furthest does, and the first one covers everything up close.
+    const f32 firstSliceEnd = maxDepth / LightSliceDepthRatio;
+    pOutParams->lightSliceScale = static_cast<f32>(GpuLightSliceCount - 1u) / glm::log2(LightSliceDepthRatio);
+    pOutParams->lightSliceBias = 1.0f - (glm::log2(firstSliceEnd) * pOutParams->lightSliceScale);
+
+    const glm::vec3 sunIlluminance = pass.sunIlluminance * desc.sunScale;
+    const f32 skyIlluminance = glm::dot(sunIlluminance, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    pOutParams->sunDirection = toGpuFloat4(glm::vec4(pass.sunDirection, 0.0f));
+    pOutParams->sunIlluminance = toGpuFloat4(glm::vec4(sunIlluminance, skyIlluminance));
+    pOutParams->exposure = glm::exp2(desc.exposureStops) * ExposedIlluminance /
+                           glm::max(skyIlluminance, ArtificialIlluminance);
+}
+
+static GpuLight buildLight(const AssetPakLight &light, const glm::dvec3 &cameraPosition)
+{
+    const glm::dvec3 position(light.position[0], light.position[1], light.position[2]);
+    GpuLight data{};
+    data.positionAndRange = toGpuFloat4(glm::vec4(glm::vec3(position - cameraPosition), light.range));
+    data.intensityAndSpotScale = GpuFloat4{ light.intensity[0], light.intensity[1], light.intensity[2],
+                                            light.spotScale };
+    data.directionAndSpotOffset = GpuFloat4{ light.direction[0], light.direction[1], light.direction[2],
+                                             light.spotOffset };
+    return data;
 }
 
 static GpuInstanceData buildInstance(const MeshPassMesh &mesh, const MeshPassInstance &instance,
@@ -993,6 +1117,14 @@ static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u3
         drawBin(pass, pCommands, frameSlot, phase, GpuCullBinMasked);
     }
     gfxEndRendering(pCommands);
+}
+
+static void cullLights(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
+{
+    const u32 groupCount = (getLightClusterCount(pass.targetExtent) + GpuLightCullGroupSize - 1u) /
+                           GpuLightCullGroupSize;
+    gfxBindPso(pCommands, pass.psos.pLightCull);
+    gfxDispatch(pCommands, getParamsAddress(pass, frameSlot, 0u), glm::uvec3(groupCount, 1u, 1u));
 }
 
 static void drawTransparent(const MeshPass &pass, GfxCommandBuffer *pCommands, u32 frameSlot)
@@ -1083,6 +1215,11 @@ static const AssetPakMaterial *asPakMaterials(const u8 *pBytes)
 static const AssetPakInstance *asPakInstances(const u8 *pBytes)
 {
     return reinterpret_cast<const AssetPakInstance*>(pBytes);
+}
+
+static const AssetPakLight *asPakLights(const u8 *pBytes)
+{
+    return reinterpret_cast<const AssetPakLight*>(pBytes);
 }
 
 static GpuCullTask *asCullTasks(u8 *pBytes)

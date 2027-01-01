@@ -31,10 +31,12 @@ static constexpr f32 ScaleReferenceHeight = 1080.0f;
 static constexpr f32 ScaleStep = 0.25f;
 static constexpr f32 ScrollUnitsPerNotch = 15.0f;
 static constexpr f32 MaxLodErrorPixels = 32.0f;
+static constexpr f32 MinSunPercent = 0.01f;
+static constexpr f32 MaxExposureStops = 4.0f;
 static constexpr f64 NanosPerMilli = 1000000.0;
 
 static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triangle ID", "Normal", "LOD Level",
-                                                      "Material ID", "Depth Pyramid", "Base Color" };
+                                                      "Material ID", "Depth Pyramid", "Base Color", "Light Count" };
 static_assert(ARRAY_COUNT(ShadingModeNames) == GpuShadingModeCount, "Every shading mode needs a name.");
 
 static_assert(sizeof(ImDrawVert) == sizeof(GpuDebugUiVertex), "GpuDebugUiVertex must match ImDrawVert.");
@@ -133,6 +135,7 @@ static void buildPassGraphs(const DebugUi &ui, const DebugUiStats &stats);
 static void buildGraph(const DebugUi &ui, const char *pName, const f32 *pTimesMs, f32 height, f32 budgetMs);
 static void buildGeometry(const DebugUiStats &stats, DebugUiSettings *pSettings);
 static void buildCulling(const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildLighting(const DebugUiStats &stats, DebugUiSettings *pSettings);
 static void buildLodErrorSlider(f32 *pErrorPixels);
 static void buildLodLegend(u32 lodLevelCount);
 static void buildView(const DebugUiStats &stats, DebugUiSettings *pSettings);
@@ -504,6 +507,7 @@ static void buildRendererTab(const DebugUi &ui, const DebugUiStats &stats, Debug
 {
     buildGeometry(stats, pSettings);
     buildCulling(stats, pSettings);
+    buildLighting(stats, pSettings);
     buildView(stats, pSettings);
 }
 
@@ -707,6 +711,42 @@ static void buildCulling(const DebugUiStats &stats, DebugUiSettings *pSettings)
     beginRow("");
     ImGui::Checkbox("Freeze", &pSettings->isCullingFrozen);
     ImGui::SetItemTooltip("Keeps drawing the current clusters, to look at them from elsewhere.");
+    endPanel();
+}
+
+static void buildLighting(const DebugUiStats &stats, DebugUiSettings *pSettings)
+{
+    if (stats.totalClusterCount == 0u)
+    {
+        return;
+    }
+    if (!beginPanel("Lighting"))
+    {
+        endPanel();
+        return;
+    }
+
+    f32 sunPercent = pSettings->sunScale * 100.0f;
+    beginRow("Sun");
+    if (ImGui::SliderFloat("##sun", &sunPercent, MinSunPercent, 100.0f, "%.2f %%",
+                           ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
+    {
+        pSettings->sunScale = sunPercent / 100.0f;
+    }
+    ImGui::SetItemTooltip("Dims the sun and the sky. The exposure follows, so that lamps show at night.");
+
+    beginRow("Exposure");
+    ImGui::SliderFloat("##exposure", &pSettings->exposureStops, -MaxExposureStops, MaxExposureStops, "%+.1f stops",
+                       ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+
+    if (stats.lightCount > 0u)
+    {
+        beginRow("Lights");
+        ImGui::Text("%u", stats.lightCount);
+        beginRow("");
+        ImGui::Checkbox("Clusters", &pSettings->isLightCullingEnabled);
+        ImGui::SetItemTooltip("Without them, every pixel tests all lights. The image must stay the same.");
+    }
     endPanel();
 }
 

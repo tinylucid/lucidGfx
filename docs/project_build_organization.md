@@ -107,9 +107,9 @@ build/all-release/bin/texcook --input assets/niagara_bistro/bistro.gltf --output
 build/all-release/bin/lucid_runtime cooked/bistro.pak
 ```
 
-Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level, material id, depth pyramid, base color. `V` cycles the present mode.
+Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level, material id, depth pyramid, base color, light count. `V` cycles the present mode.
 
-`F1` toggles the debug text (debug builds only). `F2` toggles the debug UI, a sidebar with tabs for GPU time per pass, cluster and triangle counts, LOD error threshold and modes. Drag its left edge to resize it. The UI is in every build, because release builds are the ones to profile. Both are hidden at startup.
+`F1` toggles the debug text (debug builds only). `F2` toggles the debug UI, a sidebar with tabs for GPU time per pass, cluster and triangle counts, LOD error threshold, sun, exposure and modes. Dim the sun there to see the lamps of a scene: at full strength it outshines them. Drag its left edge to resize it. The UI is in every build, because release builds are the ones to profile. Both are hidden at startup.
 
 A new `.meshbin`, `.pak` or `.texpak` version makes the runtime reject older files; recook them then. Recook both files of a scene when its list of textures changes, because materials refer to textures by index.
 
