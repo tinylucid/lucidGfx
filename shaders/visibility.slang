@@ -44,7 +44,7 @@ void meshMain(uint threadIndex : SV_GroupThreadID, uint3 groupId : SV_GroupID,
 }
 
 [shader("fragment")]
-uint2 fragmentMain(VertexOutput input, uint triangleIndex : SV_PrimitiveID) : SV_Target0
+uint fragmentMain(VertexOutput input, uint triangleIndex : SV_PrimitiveID) : SV_Target0
 {
-    return uint2(input.clusterIndex, triangleIndex);
+    return gpuPackVisibility(input.clusterIndex, triangleIndex);
 }

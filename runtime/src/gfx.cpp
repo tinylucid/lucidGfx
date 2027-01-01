@@ -46,7 +46,7 @@ static constexpr VkFormat FormatLut[static_cast<u32>(GfxFormat::Count)] =
     VK_FORMAT_R8G8B8A8_SRGB,
     VK_FORMAT_R8G8B8A8_UNORM,
     VK_FORMAT_D32_SFLOAT,
-    VK_FORMAT_R32G32_UINT,
+    VK_FORMAT_R32_UINT,
     VK_FORMAT_R16G16B16A16_SFLOAT,
     VK_FORMAT_R32_SFLOAT,
     VK_FORMAT_BC7_UNORM_BLOCK,
@@ -2716,7 +2716,7 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
         colorAttachments[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         colorAttachments[i].loadOp = LoadOpLut[static_cast<u32>(pAtt->load)];
         colorAttachments[i].storeOp = StoreOpLut[static_cast<u32>(pAtt->store)];
-        const bool isInteger = pAtt->pRenderView->format == GfxFormat::Rg32Uint;
+        const bool isInteger = pAtt->pRenderView->format == GfxFormat::R32Uint;
         for (glm::length_t channel = 0; channel < 4; channel += 1)
         {
             if (isInteger)

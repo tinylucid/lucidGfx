@@ -8,12 +8,13 @@
 #include <glm/matrix.hpp>
 
 
-static constexpr GfxFormat VisibilityFormat = GfxFormat::Rg32Uint;
+static constexpr GfxFormat VisibilityFormat = GfxFormat::R32Uint;
 static constexpr GfxFormat ColorFormat = GfxFormat::Rgba16Float;
 static constexpr GfxFormat PyramidFormat = GfxFormat::R32Float;
 static constexpr u32 MaxPyramidViewSize = GpuPyramidTileSize * GpuPyramidMaxTilesPerAxis;
 
 static_assert(GpuSamplerMaterial == static_cast<u32>(GfxSampler::AnisotropicRepeat), "Sampler index mismatch.");
+static_assert(MeshPassMaxVisibleClusters <= GpuVisibilityMaxClusters, "Cluster indices must fit the texel.");
 static_assert(GpuPyramidMaxMips <= GfxMaxTextureMips, "The depth pyramid needs more mips than textures can have.");
 
 // Written by the host once per frame. cullingState is the initial state, which the final one replaces for readback.
@@ -970,7 +971,7 @@ static void drawVisibility(const MeshPass &pass, GfxCommandBuffer *pCommands, u3
     visibilityAttachment.pRenderView = pass.pVisibilityTarget;
     visibilityAttachment.load = loadOp;
     visibilityAttachment.store = GfxStoreOp::Store;
-    visibilityAttachment.clearUint = glm::uvec4(GpuInvalidCluster);
+    visibilityAttachment.clearUint = glm::uvec4(GpuInvalidVisibility);
 
     GfxDepthAttachment depthAttachment{};
     depthAttachment.pRenderView = pass.pDepthTarget;

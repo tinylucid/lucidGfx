@@ -105,15 +105,15 @@ static float3 applyNormalMap(SurfaceVertex vertices[3], float3 normal, float3 ma
                      (normal * mapped.z));
 }
 
-static Surface loadSurface(GpuMeshPassParams *pParams, float2 pixelCenter, uint2 visibility)
+static Surface loadSurface(GpuMeshPassParams *pParams, float2 pixelCenter, uint visibility)
 {
-    GpuVisibleCluster cluster = pParams->visibleClustersBda[visibility.x];
+    GpuVisibleCluster cluster = pParams->visibleClustersBda[gpuGetVisibilityCluster(visibility)];
     GpuMeshData mesh = *cluster.groupBda;
     GpuMeshlet meshlet = mesh.meshletsBda[cluster.localClusterIndex];
     GpuInstanceData instance = pParams->instancesBda[cluster.instanceId];
     GpuMaterial material = pParams->materialsBda[cluster.materialId];
     float3x4 localToRelative = loadLocalToRelative(instance);
-    uint3 localIndices = loadMeshletTriangle(mesh, meshlet, visibility.y);
+    uint3 localIndices = loadMeshletTriangle(mesh, meshlet, gpuGetVisibilityTriangle(visibility));
     SurfaceVertex vertices[3];
     vertices[0] = loadSurfaceVertex(mesh, meshlet, localToRelative, localIndices.x);
     vertices[1] = loadSurfaceVertex(mesh, meshlet, localToRelative, localIndices.y);
@@ -218,16 +218,17 @@ static float3 getLodLevelColor(GpuMeshData mesh, uint meshletIndex)
 }
 
 // Color of the debug views and the lit view, ready for display. pOutOpacity only matters to transparent surfaces.
-static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, uint2 visibility, out float opacity)
+static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, uint visibility, out float opacity)
 {
-    GpuVisibleCluster cluster = pParams->visibleClustersBda[visibility.x];
+    GpuVisibleCluster cluster = pParams->visibleClustersBda[gpuGetVisibilityCluster(visibility)];
     opacity = 1.0f;
     switch (pParams->shadingMode)
     {
         case GpuShadingModeMeshletId:
             return hashColor(cluster.localClusterIndex);
         case GpuShadingModeTriangleId:
-            return hashColor((cluster.localClusterIndex * GpuMeshletMaxTriangles) + visibility.y);
+            return hashColor((cluster.localClusterIndex * GpuMeshletMaxTriangles) +
+                             gpuGetVisibilityTriangle(visibility));
         case GpuShadingModeMaterialId:
             return hashColor(cluster.materialId);
         default:

@@ -47,7 +47,7 @@ void meshMain(uint threadIndex : SV_GroupThreadID, uint3 groupId : SV_GroupID,
 }
 
 [shader("fragment")]
-uint2 fragmentMain(VertexOutput input, uint triangleIndex : SV_PrimitiveID, uniform GpuMeshPassParams *pParams)
+uint fragmentMain(VertexOutput input, uint triangleIndex : SV_PrimitiveID, uniform GpuMeshPassParams *pParams)
     : SV_Target0
 {
     GpuMaterial material = pParams->materialsBda[pParams->visibleClustersBda[input.clusterIndex].materialId];
@@ -58,5 +58,5 @@ uint2 fragmentMain(VertexOutput input, uint triangleIndex : SV_PrimitiveID, unif
     {
         discard;
     }
-    return uint2(input.clusterIndex, triangleIndex);
+    return gpuPackVisibility(input.clusterIndex, triangleIndex);
 }

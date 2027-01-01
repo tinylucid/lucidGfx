@@ -53,7 +53,7 @@ enum class GfxFormat : u32
     Rgba8Srgb = 2u,
     Rgba8Unorm = 3u,
     D32Float = 4u,
-    Rg32Uint = 5u,
+    R32Uint = 5u,
     Rgba16Float = 6u,
     R32Float = 7u,
     Bc7Unorm = 8u,

@@ -23,8 +23,11 @@ GPU_CONSTEXPR u32 GpuClusterGridWidth = 256u;
 GPU_CONSTEXPR u32 GpuCullGroupSize = 64u;
 GPU_CONSTEXPR u32 GpuShadeTileSize = 8u;
 
-// Visibility buffer texel (RG32_UINT): r = index into the visible cluster list, g = triangle index in the meshlet.
-GPU_CONSTEXPR u32 GpuInvalidCluster = 0xFFFFFFFFu;
+// Visibility buffer texel (R32_UINT): the triangle index in the meshlet is in the low bits, and the index into the
+// visible cluster list above it.
+GPU_CONSTEXPR u32 GpuVisibilityTriangleBits = 7u;
+GPU_CONSTEXPR u32 GpuVisibilityMaxClusters = 1u << (32u - GpuVisibilityTriangleBits);
+GPU_CONSTEXPR u32 GpuInvalidVisibility = 0xFFFFFFFFu; // Never a valid texel, as no meshlet has that many triangles.
 
 GPU_CONSTEXPR u32 GpuShadingModeLit = 0u;
 GPU_CONSTEXPR u32 GpuShadingModeMeshletId = 1u;
@@ -146,6 +149,21 @@ inline u32 gpuPackMeshletTriangle(u32 index0, u32 index1, u32 index2)
 inline u32 gpuGetMeshletTriangleIndex(u32 packedTriangle, u32 corner)
 {
     return (packedTriangle >> (corner * 8u)) & 0xFFu;
+}
+
+inline u32 gpuPackVisibility(u32 clusterIndex, u32 triangleIndex)
+{
+    return (clusterIndex << GpuVisibilityTriangleBits) | triangleIndex;
+}
+
+inline u32 gpuGetVisibilityCluster(u32 visibility)
+{
+    return visibility >> GpuVisibilityTriangleBits;
+}
+
+inline u32 gpuGetVisibilityTriangle(u32 visibility)
+{
+    return visibility & ((1u << GpuVisibilityTriangleBits) - 1u);
 }
 
 // 32 bytes: two entries per 64-byte cache line. The list is appended to by every culling phase of a frame, so an index
@@ -372,6 +390,7 @@ struct GPU_ALIGN(16) GpuDebugUiParams
 };
 
 #if !defined(__SLANG__)
+    static_assert(GpuMeshletMaxTriangles < (1u << GpuVisibilityTriangleBits), "Triangle indices must fit the texel.");
     static_assert(sizeof(GpuVertex) == 32u, "GpuVertex must be 32 bytes.");
     static_assert(sizeof(GpuMeshlet) == 32u, "GpuMeshlet must be 32 bytes.");
     static_assert(sizeof(GpuVisibleCluster) == 32u, "GpuVisibleCluster must be 32 bytes.");

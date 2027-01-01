@@ -18,6 +18,7 @@ float4 fragmentMain(VertexOutput input, uint triangleIndex : SV_PrimitiveID, uni
     }
 
     float opacity;
-    float3 color = shadeVisibility(pParams, input.position.xy, uint2(input.clusterIndex, triangleIndex), opacity);
+    float3 color = shadeVisibility(pParams, input.position.xy, gpuPackVisibility(input.clusterIndex, triangleIndex),
+                                   opacity);
     return float4(color, opacity);
 }

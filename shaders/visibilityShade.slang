@@ -20,12 +20,12 @@ void shadeMain(uint2 pixel : SV_DispatchThreadID, uniform GpuMeshPassParams *pPa
         return;
     }
 
-    Texture2D<uint2> visibilityTexture = ResourceDescriptorHeap[pParams->visibilityTextureIndex];
+    Texture2D<uint> visibilityTexture = ResourceDescriptorHeap[pParams->visibilityTextureIndex];
     RWTexture2D<float4> outputTexture = ResourceDescriptorHeap[pParams->outputTextureIndex];
-    uint2 visibility = visibilityTexture[pixel];
+    uint visibility = visibilityTexture[pixel];
     float opacity = 1.0f;
     float3 color = BackgroundColor;
-    if (visibility.x != GpuInvalidCluster)
+    if (visibility != GpuInvalidVisibility)
     {
         color = shadeVisibility(pParams, float2(pixel) + 0.5f, visibility, opacity);
     }
