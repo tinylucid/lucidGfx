@@ -34,11 +34,17 @@ static constexpr f32 MaxLodErrorPixels = 32.0f;
 static constexpr f32 MinSunPercent = 0.01f;
 static constexpr f32 MaxExposureStops = 4.0f;
 static constexpr f64 NanosPerMilli = 1000000.0;
+static constexpr f32 MinOcclusionRadius = 0.1f;
+static constexpr f32 MaxOcclusionRadius = 10.0f;
+
+static constexpr const char *OcclusionQualityNames[] = { "8 Samples", "16 Samples" };
+static_assert(ARRAY_COUNT(OcclusionQualityNames) == static_cast<u32>(AmbientOcclusionQuality::Count),
+              "Missing quality name.");
 
 static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triangle ID", "Normal", "LOD Level",
                                                     "Material ID", "Depth Pyramid", "Base Color", "Light Count",
-                                                    "Sun: Shadow", "Sun: Planes", "Sun: Texel Size", "Lamp: Shadow",
-                                                    "Lamp: Texel Size" };
+                                                    "Ambient Occlusion", "Sun: Shadow", "Sun: Planes",
+                                                    "Sun: Texel Size", "Lamp: Shadow", "Lamp: Texel Size" };
 static_assert(ARRAY_COUNT(ShadingModeNames) == GpuShadingModeCount, "Every shading mode needs a name.");
 
 struct ControlInfo
@@ -138,6 +144,7 @@ static void buildTabs(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *
 static void buildRendererTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
 static void buildProfilerTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
 static void buildShadowsTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildOcclusionTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings);
 static void buildSummary(const DebugUi &ui, const DebugUiStats &stats);
 static void buildSummaryCell(const char *pLabel, const char *pValue);
 static void recordHistory(const DebugUiStats &stats, DebugUiHistory *pHistory);
@@ -167,6 +174,7 @@ static constexpr SidebarTab SidebarTabs[] =
 {
     { "Renderer", buildRendererTab },
     { ShadowsTabName, buildShadowsTab },
+    { "AO", buildOcclusionTab },
     { "Profiler", buildProfilerTab }
 };
 
@@ -544,6 +552,45 @@ static void buildShadowsTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSett
         return;
     }
     shadowUiBuildTab(&pUi->shadows, *stats.pShadows, &pSettings->shadows, &pSettings->shadingMode);
+}
+
+static void buildOcclusionTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings)
+{
+    if (stats.totalClusterCount == 0u)
+    {
+        ImGui::TextDisabled("There is no mesh to occlude.");
+        return;
+    }
+    if (!uiBeginPanel("Ambient Occlusion"))
+    {
+        uiEndPanel();
+        return;
+    }
+
+    AmbientOcclusionSettings *pOcclusion = &pSettings->ambientOcclusion;
+    uiCheckbox("Occlusion", "Dims the light of the sky where surfaces nearby block it. The sun and lamps have shadows.",
+               "Enabled", &pOcclusion->isEnabled);
+    bool isShown = pSettings->shadingMode == GpuShadingModeAmbientOcclusion;
+    if (uiCheckbox("View", "White sees all of the sky, black none of it.", "Show in Scene", &isShown))
+    {
+        pSettings->shadingMode = isShown ? GpuShadingModeAmbientOcclusion : GpuShadingModeLit;
+    }
+
+    ImGui::BeginDisabled(!pOcclusion->isEnabled);
+    u32 quality = static_cast<u32>(pOcclusion->quality);
+    uiCombo("Quality", "Per pixel, at half the resolution. Fewer are faster, but miss small details.",
+            OcclusionQualityNames, ARRAY_COUNT(OcclusionQualityNames), &quality);
+    pOcclusion->quality = static_cast<AmbientOcclusionQuality>(quality);
+    uiSlider("Radius", "Surfaces farther away do not occlude. Close to the camera, the size on screen limits it too.\n"
+             "Only for scenes, as single meshes have no common scale.", "%.1f m", MinOcclusionRadius,
+             MaxOcclusionRadius, &pOcclusion->radius);
+    uiBeginRow("");
+    if (ImGui::Button("Reset", ImVec2(-FLT_MIN, 0.0f)))
+    {
+        *pOcclusion = AmbientOcclusionSettings{};
+    }
+    ImGui::EndDisabled();
+    uiEndPanel();
 }
 
 static void buildSummary(const DebugUi &ui, const DebugUiStats &stats)

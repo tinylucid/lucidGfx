@@ -38,12 +38,13 @@ GPU_CONSTEXPR u32 GpuShadingModeMaterialId = 5u;
 GPU_CONSTEXPR u32 GpuShadingModeDepthPyramid = 6u;
 GPU_CONSTEXPR u32 GpuShadingModeBaseColor = 7u;
 GPU_CONSTEXPR u32 GpuShadingModeLightCount = 8u;
-GPU_CONSTEXPR u32 GpuShadingModeSunShadow = 9u; // The shadow views start here.
-GPU_CONSTEXPR u32 GpuShadingModeSunPlane = 10u;
-GPU_CONSTEXPR u32 GpuShadingModeSunTexelSize = 11u;
-GPU_CONSTEXPR u32 GpuShadingModeLampShadow = 12u;
-GPU_CONSTEXPR u32 GpuShadingModeLampTexelSize = 13u;
-GPU_CONSTEXPR u32 GpuShadingModeCount = 14u;
+GPU_CONSTEXPR u32 GpuShadingModeAmbientOcclusion = 9u;
+GPU_CONSTEXPR u32 GpuShadingModeSunShadow = 10u; // The shadow views start here.
+GPU_CONSTEXPR u32 GpuShadingModeSunPlane = 11u;
+GPU_CONSTEXPR u32 GpuShadingModeSunTexelSize = 12u;
+GPU_CONSTEXPR u32 GpuShadingModeLampShadow = 13u;
+GPU_CONSTEXPR u32 GpuShadingModeLampTexelSize = 14u;
+GPU_CONSTEXPR u32 GpuShadingModeCount = 15u;
 GPU_CONSTEXPR u32 GpuFirstShadowShadingMode = GpuShadingModeSunShadow;
 
 GPU_CONSTEXPR u32 GpuInvalidTexture = 0xFFFFFFFFu;
@@ -67,6 +68,10 @@ GPU_CONSTEXPR u32 GpuLightSliceCount = 32u;
 GPU_CONSTEXPR u32 GpuLightCullGroupSize = 64u;
 
 // GpuMeshPassParams::flags bits.
+// Table of the rays that a disc blocks, for the ambient occlusion: two axes for its direction, one for its size.
+GPU_CONSTEXPR u32 GpuOccluderTableWidth = 24u;
+GPU_CONSTEXPR u32 GpuOccluderTableDepth = 16u;
+
 GPU_CONSTEXPR u32 GpuMeshPassFlagTestPreviousPyramid = 1u << 0u;
 GPU_CONSTEXPR u32 GpuMeshPassFlagTestAllLights = 1u << 1u; // Ignores the light clusters.
 GPU_CONSTEXPR u32 GpuMeshPassFlagShadows = 1u << 2u;
@@ -431,7 +436,37 @@ struct GPU_ALIGN(16) GpuMeshPassParams
     float sunShadowBias;
     u32 sunShadowKernelSize;
     u32 inspectedLight; // Shown by the shadow views of local lights.
-    u32 pad1;
+    u32 ambientOcclusionTextureIndex; // GpuInvalidTexture without it.
+};
+
+// 144 bytes: root params of the ambient occlusion. Images are for writing, textures for reading.
+struct GPU_ALIGN(16) GpuAmbientOcclusionParams
+{
+    GPU_PTR(GpuMeshPassParams) meshPassBda;
+    GPU_PTR(u32) occluderTableBda; // 16 bits per entry, one for each ray.
+    GpuFloat4 viewRight; // Axes of the view, in world space.
+    GpuFloat4 viewUp;
+    GpuFloat4 viewBackward;
+    float tanHalfFovX;
+    float tanHalfFovY;
+    float nearPlaneDistance;
+    float radius; // In world units.
+    float maxRadiusPerDepth; // Keeps the radius on screen small enough to sample it.
+    float mipBias;
+    float normalOffsetPerDepth; // Keeps surfaces from occluding themselves.
+    u32 viewportWidth;
+    u32 viewportHeight;
+    u32 visibilityTextureIndex;
+    u32 depthTextureIndex;
+    u32 normalTextureIndex;
+    u32 normalImageIndex;
+    u32 surfaceTextureIndex;
+    u32 surfaceImageIndex; // Of the first mip. The others follow.
+    u32 surfaceMipCount;
+    u32 traceTextureIndex;
+    u32 traceImageIndex;
+    u32 outputImageIndex;
+    u32 pad0;
 };
 
 // 64 bytes: a point on a tile of a shadow atlas with reversed depth. Texels are relative to the first one of the tile.
@@ -610,6 +645,7 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuOcclusionView) == 64u, "GpuOcclusionView must be 64 bytes.");
     static_assert(sizeof(GpuDepthPyramidParams) == 48u, "GpuDepthPyramidParams must be 48 bytes.");
     static_assert(sizeof(GpuMeshPassParams) == 544u, "GpuMeshPassParams must be 544 bytes.");
+    static_assert(sizeof(GpuAmbientOcclusionParams) == 144u, "GpuAmbientOcclusionParams must be 144 bytes.");
     static_assert(sizeof(GpuShadowCluster) == 8u, "GpuShadowCluster must be 8 bytes.");
     static_assert(sizeof(GpuShadowPassParams) == 32u, "GpuShadowPassParams must be 32 bytes.");
     static_assert(sizeof(GpuSunShadowFace) == 160u, "GpuSunShadowFace must be 160 bytes.");

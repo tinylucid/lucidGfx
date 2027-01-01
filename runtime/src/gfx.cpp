@@ -52,6 +52,7 @@ static constexpr VkFormat FormatLut[static_cast<u32>(GfxFormat::Count)] =
     VK_FORMAT_BC7_UNORM_BLOCK,
     VK_FORMAT_BC7_SRGB_BLOCK,
     VK_FORMAT_D16_UNORM,
+    VK_FORMAT_R8_UNORM,
     VK_FORMAT_UNDEFINED
 };
 

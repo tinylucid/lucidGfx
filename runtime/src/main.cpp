@@ -120,6 +120,10 @@ static constexpr ShaderFile ShaderFiles[] =
     { ShaderSet::MeshPass, "sunShadowMasked.mesh.shdr", offsetof(LoadedShaders, meshPass.sunShadow.maskedMesh) },
     { ShaderSet::MeshPass, "sunShadowMasked.frag.shdr", offsetof(LoadedShaders, meshPass.sunShadow.maskedFragment) },
     { ShaderSet::MeshPass, "shadowProbe.comp.shdr", offsetof(LoadedShaders, meshPass.shadowProbe) },
+    { ShaderSet::MeshPass, "aoSurface.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.surface) },
+    { ShaderSet::MeshPass, "aoTrace8.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.traces[0]) },
+    { ShaderSet::MeshPass, "aoTrace16.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.traces[1]) },
+    { ShaderSet::MeshPass, "aoUpsample.comp.shdr", offsetof(LoadedShaders, meshPass.ambientOcclusion.upsample) },
     { ShaderSet::DebugUi, "debugUi.vert.shdr", offsetof(LoadedShaders, debugUiVertex) },
     { ShaderSet::DebugUi, "debugUi.frag.shdr", offsetof(LoadedShaders, debugUiFragment) }
 };
@@ -184,6 +188,7 @@ struct App
     f32 sunScale = 1.0f;
     f32 exposureStops = 0.0f;
     bool isLightCullingEnabled = true;
+    AmbientOcclusionSettings ambientOcclusion{};
     ShadowUiSettings shadowSettings{};
     ShadowProbeResult shadowProbe{};
     bool isOcclusionEnabled = true;
@@ -582,6 +587,7 @@ static void buildDebugUi(App *pApp)
     settings.sunScale = pApp->sunScale;
     settings.exposureStops = pApp->exposureStops;
     settings.isLightCullingEnabled = pApp->isLightCullingEnabled;
+    settings.ambientOcclusion = pApp->ambientOcclusion;
     settings.shadows = pApp->shadowSettings;
     settings.shadows.haveMapSettingsChanged = false;
     settings.shadows.isLampRenderRequested = false;
@@ -599,6 +605,7 @@ static void buildDebugUi(App *pApp)
     pApp->sunScale = settings.sunScale;
     pApp->exposureStops = settings.exposureStops;
     pApp->isLightCullingEnabled = settings.isLightCullingEnabled;
+    pApp->ambientOcclusion = settings.ambientOcclusion;
     pApp->shadowSettings = settings.shadows;
     applyShadowSettings(pApp);
     pApp->isOcclusionEnabled = settings.isOcclusionEnabled;
@@ -940,6 +947,7 @@ static void renderMeshes(App *pApp, FramePassRecorder *pRecorder, const GfxRende
     drawDesc.exposureStops = pApp->exposureStops;
     drawDesc.isLightCullingEnabled = pApp->isLightCullingEnabled;
     drawDesc.sunDirection = getSunDirection(*pApp);
+    drawDesc.ambientOcclusion = pApp->ambientOcclusion;
     drawDesc.inspectedLight = pApp->shadowSettings.inspectedLight;
     drawDesc.pProbeRequest = pApp->shadowSettings.hasProbeRequest ? &pApp->shadowSettings.probeRequest : nullptr;
     drawDesc.areLampShadowsEnabled = pApp->shadowSettings.areLampShadowsEnabled;

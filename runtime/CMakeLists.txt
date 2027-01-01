@@ -106,6 +106,7 @@ add_executable(lucid_runtime
     src/meshPass.cpp
     src/orbitCamera.cpp
     src/shadowPass.cpp
+    src/ambientOcclusion.cpp
     src/shadowProbe.cpp
     src/shadowUi.cpp
     src/stringUtil.cpp

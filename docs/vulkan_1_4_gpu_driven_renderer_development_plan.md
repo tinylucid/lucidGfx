@@ -136,13 +136,15 @@
 
   * \[ \] Render the maps of a light again when a caster in its range moves. Nothing moves in scenes yet.
 
-* \[x\] **Sun Shadows on the Frustum Planes:** instead of cascades, the scene is projected along the sunlight onto the planes of a hull around the camera frustum, all in one 4096x4096 depth atlas ([Crosslight Hull](https://firstfinal.studio/media/demos/crosslight-hull/index.html)). Each ray of light belongs to exactly one plane, so there are no seams.
+* \[x\] **Sun Shadows on the Frustum Planes:** instead of cascades, the scene is projected along the sunlight onto the planes of a hull around the camera frustum, all in one 8192x8192 depth atlas ([Crosslight Hull](https://firstfinal.studio/media/demos/crosslight-hull/index.html)). Each ray of light belongs to exactly one plane, so there are no seams.
 
   * The texels follow the camera, so rendering the map every frame makes the edges of shadows crawl. The hull is 1.5 times as wide as the view instead, starts 1 m behind it, and is kept until the camera leaves it: after 1 m, or after turning by about 11 degrees sideways or 9 degrees up or down. Edges may shift slightly at that moment.
 
   * Prototypes with the same 64 MB of memory, averaged over five views of the Bistro: 3.9% of the sunlit side of the image was clearly wrong with this method, 3.9% with four cascades rendered every frame, and 11% with one map of the whole scene. On a walk of 0.9 m, 0.2% of the pixels changed visibly; with a hull rendered every frame, 3.6% did.
 
-  * Rendering the map takes 1 to 2 ms at 4K, in single frames. Cascades that are kept in the same way are the fallback if this or the shifting edges turn out to be a problem.
+  * Compared with a 16384x16384 map, 0.6% of the pixels miss a shadow in a view of a street. With 4096x4096 it was 2.3%, and adding [Bend Studio's contact shadows](https://www.bendstudio.com/blog/inside-bend-screen-space-shadows/) to that left 1.4%, for 0.25 ms per frame. They may still be worth it for moving characters.
+
+  * Rendering the map takes 2 to 3 ms at 4K, in single frames. Cascades that are kept in the same way are the fallback if this or the shifting edges turn out to be a problem.
 
   * The depth slope for filtering comes from the plane of the shaded triangle, as for local lights.
 
@@ -151,6 +153,11 @@
   * The lamp inspector lists all lamps and unfolds the cube map of one. The sun inspector shows the atlas with its planes, how far the camera is from the next redraw, and why the last one happened; freezing the map allows looking at its hull from outside. Hovering a texel marks its surface in the scene, and both magnify the texels that the probed point is compared with.
   * Shadow views replace the lit scene by the result of the filter, the planes of the sun, or the texel size on the surface.
   * Tooling that is not in use costs about 0.02 ms at 4K, for reading the filter size and the biases from parameters.
+
+* \[x\] **Ambient Occlusion:** our version of [CORTAO](https://github.com/theagentd/CORTAO), which traces 16 rays per pixel against discs that stand for the surfaces around it. It dims only the light of the sky, as the sun and lamps have shadows.
+  * The original leaves most of its noise to temporal anti-aliasing. Ours traces at half the resolution with a pattern that repeats every 4x4 texels, and upsamples with a filter of the same size that stays on the plane of each pixel. In a prototype this had half the error of the original without history (0.068 instead of 0.121), at 1.25 instead of 2.17 ms. The final version takes 1.0 ms at 4K with 16 samples, and 0.8 ms with 8.
+  * There is no G-buffer, so the first pass derives normals from the visibility buffer.
+  * With MSAA, only that first pass has to change: it would pick one sample per pixel.
 
 * \[ \] **Deferred Shadow Pass (if it is faster):** the paper from Final Fantasy XVI filters shadows in a pass of their own, before lighting. Per `8x8` tile it drops lights that are fully in shadow, flags those that are fully visible, and stores one byte per pixel only for the others. The light clusters replace its search for lights. Transparent surfaces, and pixels with several surfaces, still need to filter in place. Its high quality shadows for characters are not needed.
 

@@ -26,7 +26,7 @@ The repository enforces a strict, one-way boundary between offline asset prepara
 ├── shaders/                    # .slang sources & shared .slang headers (tracked in git)
 ├── runtime/                    # Vulkan 1.4 engine (strict cpp_coding_specification, zero STL/kitchen deps)
 │   ├── CMakeLists.txt
-│   └── src/                    # arena*, gfx*, platform*, framePass*, meshPass*, orbitCamera*, shadowPass*, shadowProbe*, shadowUi*, sunShadow*, texturePak*, debugUi*, uiWidgets*, stringUtil* modules; io* (Phase 3)
+│   └── src/                    # ambientOcclusion*, arena*, gfx*, platform*, framePass*, meshPass*, orbitCamera*, shadowPass*, shadowProbe*, shadowUi*, sunShadow*, texturePak*, debugUi*, uiWidgets*, stringUtil* modules; io* (Phase 3)
 ├── kitchen/                    # Offline asset manager & modular CLI cookers
 │   ├── CMakeLists.txt
 │   ├── common/                 # Binary blob writer, depfile emitter, xxHash3/BLAKE3
@@ -107,9 +107,9 @@ build/all-release/bin/texcook --input assets/niagara_bistro/bistro.gltf --output
 build/all-release/bin/lucid_runtime cooked/bistro.pak
 ```
 
-Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. `W`, `A`, `S` and `D` move the camera, and dragging turns it in place meanwhile. Like panning, they are faster when zoomed out. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level, material id, depth pyramid, base color, light count. The shadow views are in the Shadows tab of the debug UI instead. `P` switches the shadow probe on or off. `V` cycles the present mode.
+Drag to orbit, right-drag or middle-drag to pan, scroll to zoom. `W`, `A`, `S` and `D` move the camera, and dragging turns it in place meanwhile. Like panning, they are faster when zoomed out. The turntable stops once the camera is moved; `R` resets both. `M` cycles the shading mode: lit, meshlet id, triangle id, normal, LOD level, material id, depth pyramid, base color, light count, ambient occlusion. The shadow views are in the Shadows tab of the debug UI instead. `P` switches the shadow probe on or off. `V` cycles the present mode.
 
-`F2` toggles the debug UI, a sidebar with tabs for GPU time per pass, cluster and triangle counts, LOD error threshold, sun, exposure, modes and a list of all controls. Dim the sun there to see the lamps of a scene: at full strength it outshines them. Drag its left edge to resize it. The UI is in every build, because release builds are the ones to profile. It is hidden at startup.
+`F2` toggles the debug UI, a sidebar with tabs for GPU time per pass, cluster and triangle counts, LOD error threshold, sun, exposure, modes and a list of all controls. Dim the sun there to see the lamps of a scene: at full strength it outshines them. Drag its left edge to resize it. The AO tab has the radius, the quality and a view of the ambient occlusion. The UI is in every build, because release builds are the ones to profile. It is hidden at startup.
 
 A new `.meshbin`, `.pak` or `.texpak` version makes the runtime reject older files; recook them then. Recook both files of a scene when its list of textures changes, because materials refer to textures by index.
 

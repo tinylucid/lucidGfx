@@ -309,15 +309,26 @@ static void addLocalLights(GpuMeshPassParams *pParams, uint2 pixel, Surface surf
     }
 }
 
+// Lagarde's approximation ("Moving Frostbite to Physically Based Rendering"): sharp reflections see less of what blocks
+// the sky than rough ones.
+static float getSpecularVisibility(float ambientVisibility, float normalDotView, float glossiness)
+{
+    float roughness = 1.0f - glossiness;
+    return saturate(pow(normalDotView + ambientVisibility, exp2((-16.0f * roughness) - 1.0f)) - 1.0f +
+                    ambientVisibility);
+}
+
 // Returns exposed luminance. The diffuse part is scaled separately, as transparent surfaces let most of it through.
-static float3 lightSurface(GpuMeshPassParams *pParams, uint2 pixel, Surface surface, float diffuseScale)
+static float3 lightSurface(GpuMeshPassParams *pParams, uint2 pixel, Surface surface, float diffuseScale,
+                           float ambientVisibility)
 {
     float normalDotView = max(dot(surface.normal, surface.toCamera), 0.001f);
     float skyIlluminance = pParams->sunIlluminance.w;
     ReceivedLight received;
-    received.diffuse = getAmbientLuminance(surface.normal) * skyIlluminance;
+    received.diffuse = getAmbientLuminance(surface.normal) * (skyIlluminance * ambientVisibility);
     received.specular = evaluateAmbientSpecular(surface, normalDotView) * skyIlluminance *
-                        getAmbientLuminance(reflect(-surface.toCamera, surface.normal));
+                        getAmbientLuminance(reflect(-surface.toCamera, surface.normal)) *
+                        getSpecularVisibility(ambientVisibility, normalDotView, surface.glossiness);
     addSun(pParams, surface, received);
     addLocalLights(pParams, pixel, surface, received);
     // Emission has no usable unit: taken literally, as cd/m^2, lamps would look switched off. Treating it as exposed
@@ -364,7 +375,9 @@ static float3 getLodLevelColor(GpuMeshData mesh, uint meshletIndex)
 }
 
 // Color of the debug views and the lit view, ready for display. The opacity only matters to transparent surfaces.
-static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, uint visibility, out float opacity)
+// The ambient visibility is the part of the sky that is not occluded.
+static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, uint visibility, float ambientVisibility,
+                              out float opacity)
 {
     GpuVisibleCluster cluster = pParams->visibleClustersBda[gpuGetVisibilityCluster(visibility)];
     opacity = 1.0f;
@@ -375,6 +388,9 @@ static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, ui
         case GpuShadingModeTriangleId:
             return hashColor((cluster.localClusterIndex * GpuMeshletMaxTriangles) +
                              gpuGetVisibilityTriangle(visibility));
+        case GpuShadingModeAmbientOcclusion:
+            opacity = 0.0f; // Transparent surfaces have none, and would only hide what is behind them.
+            return float3(ambientVisibility);
         case GpuShadingModeMaterialId:
             return hashColor(cluster.materialId);
         default:
@@ -407,7 +423,7 @@ static float3 shadeVisibility(GpuMeshPassParams *pParams, float2 pixelCenter, ui
 
     // Glass shows what is behind it, except where it reflects.
     float diffuseScale = 1.0f - surface.transmission;
-    float3 color = tonemap(lightSurface(pParams, pixel, surface, diffuseScale));
+    float3 color = tonemap(lightSurface(pParams, pixel, surface, diffuseScale, ambientVisibility));
     if (surface.transmission > 0.0f)
     {
         float grazing = pow(1.0f - saturate(dot(surface.normal, surface.toCamera)), 5.0f);

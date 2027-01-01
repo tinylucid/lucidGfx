@@ -23,11 +23,15 @@ static constexpr glm::vec3 DefaultSunIlluminance{ 7200.0f, 6750.0f, 6075.0f };
 
 static_assert(MeshPassFrameSlots <= SunShadowFrameSlots, "SunShadowFrameSlots must cover MeshPassFrameSlots.");
 static_assert(MeshPassFrameSlots <= ShadowProbeFrameSlots, "ShadowProbeFrameSlots must cover MeshPassFrameSlots.");
+static_assert(MeshPassFrameSlots <= AmbientOcclusionFrameSlots,
+              "AmbientOcclusionFrameSlots must cover MeshPassFrameSlots.");
 static_assert(GpuSamplerMaterial == static_cast<u32>(GfxSampler::AnisotropicRepeat), "Sampler index mismatch.");
 static_assert(MeshPassMaxVisibleClusters <= GpuVisibilityMaxClusters, "Cluster indices must fit the texel.");
 static_assert(GpuPyramidMaxMips <= GfxMaxTextureMips, "The depth pyramid needs more mips than textures can have.");
 
 // Written by the host once per frame. cullingState is the initial state, which the final one replaces for readback.
+static constexpr f32 UnlimitedOcclusionRadius = 1.0e30f;
+
 struct FrameConstants
 {
     GpuMeshPassParams params[GpuCullDrawCount];
@@ -57,9 +61,10 @@ static void destroyTargets(MeshPass *pPass);
 static bool createDepthPyramid(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 extent);
 static bool createLightMasks(MeshPass *pPass, glm::uvec2 extent);
 static u32 getLightClusterCount(glm::uvec2 extent);
+static bool hasSunlight(const MeshPass &pass, const MeshPassDrawDesc &desc);
 static u64 updateSunShadow(MeshPass *pPass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc &desc, u32 frameSlot);
 static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u32 frameSlot, bool usesPyramid,
-                                bool hasShadows, u64 sunShadowAddress);
+                                bool hasShadows, u64 sunShadowAddress, bool hasAmbientOcclusion);
 static void writePyramidParams(const MeshPass &pass, const GfxGpuHeap &frameHeap, FrameConstants *pConstants);
 static GpuCullingState makeInitialCullingState(const MeshPass &pass);
 static GpuOcclusionView makeOcclusionView(const glm::mat4 &relativeToClip);
@@ -101,7 +106,8 @@ bool meshPassCreate(GfxDevice *pDevice, Arena *pArena, const MeshPassShaders *pS
     bool ok = createPsos(pDevice, *pShaders, &pOutPass->psos) &&
               shadowPassCreate(pDevice, &pShaders->shadow, &pOutPass->shadows) &&
               sunShadowCreate(pDevice, &pShaders->sunShadow, &pOutPass->sunShadow) &&
-              shadowProbeCreate(pDevice, &pShaders->shadowProbe, &pOutPass->shadowProbe);
+              shadowProbeCreate(pDevice, &pShaders->shadowProbe, &pOutPass->shadowProbe) &&
+              ambientOcclusionCreate(pDevice, &pShaders->ambientOcclusion, &pOutPass->ambientOcclusion);
 
     pOutPass->pMeshes = static_cast<MeshPassMesh*>(arenaAlloc(pArena, sizeof(MeshPassMesh) * MeshPassMaxMeshes,
                                                               alignof(MeshPassMesh)));
@@ -215,6 +221,7 @@ void meshPassDestroy(MeshPass *pPass)
     shadowPassDestroy(&pPass->shadows);
     sunShadowDestroy(&pPass->sunShadow);
     shadowProbeDestroy(&pPass->shadowProbe);
+    ambientOcclusionDestroy(&pPass->ambientOcclusion);
     for (u32 i = 0u; i < MeshPassMaxFiles; i += 1u)
     {
         gfxDestroyGpuHeap(&pPass->geometryHeaps[i]);
@@ -707,7 +714,8 @@ bool meshPassSetShaders(MeshPass *pPass, const MeshPassShaders *pShaders)
     }
     if (!shadowPassSetShaders(&pPass->shadows, &pShaders->shadow) ||
         !sunShadowSetShaders(&pPass->sunShadow, &pShaders->sunShadow) ||
-        !shadowProbeSetShader(&pPass->shadowProbe, &pShaders->shadowProbe))
+        !shadowProbeSetShader(&pPass->shadowProbe, &pShaders->shadowProbe) ||
+        !ambientOcclusionSetShaders(&pPass->ambientOcclusion, &pShaders->ambientOcclusion))
     {
         destroyPsos(&newPsos);
         return false;
@@ -748,7 +756,7 @@ bool meshPassResize(MeshPass *pPass, GfxCommandBuffer *pCommands, glm::uvec2 ext
 
     if ((pPass->pVisibilityTarget == nullptr) || (pPass->pDepthTarget == nullptr) ||
         (pPass->pColorTarget == nullptr) || !createDepthPyramid(pPass, pCommands, extent) ||
-        !createLightMasks(pPass, extent))
+        !createLightMasks(pPass, extent) || !ambientOcclusionResize(&pPass->ambientOcclusion, pCommands, extent))
     {
         platformLogError("Failed to create the mesh pass render targets.");
         destroyTargets(pPass);
@@ -806,6 +814,7 @@ static u32 getLightClusterCount(glm::uvec2 extent)
 
 static void destroyTargets(MeshPass *pPass)
 {
+    ambientOcclusionDestroyTargets(&pPass->ambientOcclusion);
     gfxDestroyGpuHeap(&pPass->lightMaskHeap);
     gfxDestroyTexture(pPass->pDepthPyramid);
     pPass->pDepthPyramid = nullptr;
@@ -837,7 +846,11 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
     GfxCommandBuffer *pCommands = pRecorder->pCommands;
     const bool hasShadows = pDesc->areLampShadowsEnabled && shadowPassPrepare(&pPass->shadows, pCommands);
     const u64 sunShadowAddress = updateSunShadow(pPass, pCommands, *pDesc, slot);
-    writeFrameConstants(pPass, *pDesc, slot, usesPyramid, hasShadows, sunShadowAddress);
+    // It only dims the sky. The view shows it even at night.
+    const bool hasAmbientOcclusion = pDesc->ambientOcclusion.isEnabled &&
+                                     (hasSunlight(*pPass, *pDesc) ||
+                                      (pDesc->shadingMode == GpuShadingModeAmbientOcclusion));
+    writeFrameConstants(pPass, *pDesc, slot, usesPyramid, hasShadows, sunShadowAddress, hasAmbientOcclusion);
 
     if (!isFrozen)
     {
@@ -893,6 +906,22 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
         framePassEnd(pRecorder);
     }
 
+    if (hasAmbientOcclusion)
+    {
+        AmbientOcclusionDrawDesc occlusionDesc{};
+        occlusionDesc.settings = pDesc->ambientOcclusion;
+        // Single meshes have no common scale, so only the size on screen limits the radius there.
+        occlusionDesc.settings.radius = (pPass->sceneRadius > 0.0f) ? pDesc->ambientOcclusion.radius
+                                                                           : UnlimitedOcclusionRadius;
+        occlusionDesc.relativeToClip = pDesc->relativeToClip;
+        occlusionDesc.meshPassParamsAddress = getParamsAddress(*pPass, slot, 0u);
+        occlusionDesc.pVisibility = pPass->pVisibilityTarget;
+        occlusionDesc.pDepth = pPass->pDepthTarget;
+        framePassBegin(pRecorder, FramePass::AmbientOcclusion);
+        ambientOcclusionRecord(&pPass->ambientOcclusion, pCommands, slot, &occlusionDesc);
+        framePassEnd(pRecorder);
+    }
+
     if (pDesc->isLightCullingEnabled && (pPass->lightCount > 0u))
     {
         // Needs no barrier, as it only reads what the host has written.
@@ -942,11 +971,15 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
     return pPass->pColorTarget;
 }
 
+static bool hasSunlight(const MeshPass &pass, const MeshPassDrawDesc &desc)
+{
+    return (pass.sunIlluminance != glm::vec3(0.0f)) && (desc.sunScale > 0.0f);
+}
+
 // Returns the address of the parameters of the sun shadow, or 0 without one.
 static u64 updateSunShadow(MeshPass *pPass, GfxCommandBuffer *pCommands, const MeshPassDrawDesc &desc, u32 frameSlot)
 {
-    const bool hasSun = (pPass->sunIlluminance != glm::vec3(0.0f)) && (desc.sunScale > 0.0f);
-    if (!desc.isSunShadowEnabled || !hasSun)
+    if (!desc.isSunShadowEnabled || !hasSunlight(*pPass, desc))
     {
         return 0u;
     }
@@ -960,7 +993,7 @@ static u64 updateSunShadow(MeshPass *pPass, GfxCommandBuffer *pCommands, const M
 
 // The frame heap is write-combined, so it is only written: reading anything back stalls for microseconds.
 static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u32 frameSlot, bool usesPyramid,
-                                bool hasShadows, u64 sunShadowAddress)
+                                bool hasShadows, u64 sunShadowAddress, bool hasAmbientOcclusion)
 {
     const GfxGpuHeap &frameHeap = pPass->frameHeaps[frameSlot];
     FrameConstants *pConstants = asFrameConstants(frameHeap.pCpu);
@@ -992,6 +1025,8 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u
     params.shadowBias = pPass->shadows.settings.bias;
     params.shadowKernelSize = pPass->shadows.settings.kernelSize;
     params.inspectedLight = desc.inspectedLight;
+    params.ambientOcclusionTextureIndex = hasAmbientOcclusion ? gfxGetSampledIndex(pPass->ambientOcclusion.pOutput)
+                                                              : GpuInvalidTexture;
     if (hasShadows)
     {
         params.flags |= GpuMeshPassFlagShadows;

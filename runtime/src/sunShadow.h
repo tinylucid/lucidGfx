@@ -38,7 +38,7 @@ enum class SunShadowReason : u32
 struct SunShadowSettings
 {
     SunShadowUpdate update = SunShadowUpdate::WhenNeeded;
-    u32 atlasSize = 4096u;
+    u32 atlasSize = 8192u;
     // A wider hull is kept for longer, but spreads the texels over more of the scene.
     f32 hullWidening = 1.5f;
     f32 maxMoveDistance = 1.0f; // In meters. The hull also starts this far behind the camera.

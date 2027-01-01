@@ -60,8 +60,9 @@ enum class GfxFormat : u32
     Bc7Unorm = 8u,
     Bc7Srgb = 9u,
     D16Unorm = 10u,
-    Undefined = 11u,
-    Count = 12u
+    R8Unorm = 11u,
+    Undefined = 12u,
+    Count = 13u
 };
 
 enum class GfxLoadOp : u32

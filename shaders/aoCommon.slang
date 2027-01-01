@@ -1,0 +1,72 @@
+#pragma once
+
+#include "shaders/meshCommon.slang"
+
+// Ambient occlusion in view space, where X points right, Y up and Z at the camera. The ao*.slang files and
+// ambientOcclusion.cpp are derived from CORTAO (https://github.com/theagentd/CORTAO):
+//
+// MIT License
+//
+// Copyright (c) 2026 Daniel Isheden
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+// documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+// rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+// permit persons to whom the Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+// Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+// WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+// OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+// The low bits of the linear depth make room for a coarse normal. Both parts together are 0 where there is no surface.
+static const uint SurfaceNormalBits = 5u; // Per component.
+static const uint SurfaceNormalMask = (1u << (SurfaceNormalBits * 2u)) - 1u;
+static const float SurfaceNormalScale = float((1u << (SurfaceNormalBits - 1u)) - 1u);
+
+// The traced texels hold the occlusion in the low bits of the depth.
+static const uint TraceOcclusionMask = 0xFFu;
+
+static uint packSurface(float linearDepth, float3 normal)
+{
+    int2 encoded = int2(round(normal.xy * rsqrt((normal.z * 2.0f) + 2.0f) * SurfaceNormalScale));
+    uint mask = (1u << SurfaceNormalBits) - 1u;
+    uint packedNormal = (uint(encoded.x) & mask) | ((uint(encoded.y) & mask) << SurfaceNormalBits);
+    return (asuint(linearDepth) & ~SurfaceNormalMask) | packedNormal;
+}
+
+static float3 unpackSurfaceNormal(uint surface)
+{
+    uint2 shifts = uint2(32u - SurfaceNormalBits, 32u - (SurfaceNormalBits * 2u));
+    float2 encoded = float2(int2(surface << shifts) >> int(32u - SurfaceNormalBits)) / SurfaceNormalScale;
+    float z = max(1.0f - dot(encoded, encoded), 0.0f);
+    return float3(encoded * (2.0f * sqrt(z)), (z * 2.0f) - 1.0f);
+}
+
+// Octahedral, with 16 bits per component.
+static uint packNormal(float3 normal)
+{
+    normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
+    float2 folded = (1.0f - abs(normal.yx)) * select(normal.xy >= 0.0f, float2(1.0f), float2(-1.0f));
+    int2 encoded = int2(round(((normal.z >= 0.0f) ? normal.xy : folded) * 32767.0f));
+    return (uint(encoded.x) & 0xFFFFu) | (uint(encoded.y) << 16u);
+}
+
+static float3 unpackNormal(uint packed)
+{
+    float2 encoded = float2(int2(int(packed << 16u) >> 16, int(packed) >> 16)) / 32767.0f;
+    float3 normal = float3(encoded, 1.0f - abs(encoded.x) - abs(encoded.y));
+    float fold = saturate(-normal.z);
+    normal.xy += select(normal.xy >= 0.0f, float2(-fold), float2(fold));
+    return normalize(normal);
+}
+
+// Scaled by the linear depth, this is the position.
+static float3 getViewDirection(GpuAmbientOcclusionParams *pParams, float2 texCoord)
+{
+    float2 position = (texCoord * 2.0f) - 1.0f;
+    return float3(position.x * pParams->tanHalfFovX, -position.y * pParams->tanHalfFovY, -1.0f);
+}

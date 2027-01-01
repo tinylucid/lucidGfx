@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/src/ambientOcclusion.h"
 #include "runtime/src/arena.h"
 #include "runtime/src/framePass.h"
 #include "runtime/src/gfx.h"
@@ -56,6 +57,7 @@ struct MeshPassDrawDesc
     f32 exposureStops; // On top of that.
     bool isLightCullingEnabled; // Otherwise, every pixel tests all lights, with the same result.
     glm::vec3 sunDirection; // Towards the sun.
+    AmbientOcclusionSettings ambientOcclusion;
     u32 inspectedLight; // Shown by the shadow views of local lights.
     const ShadowProbeRequest *pProbeRequest; // Null without any questions.
     bool areLampShadowsEnabled;
@@ -79,6 +81,7 @@ struct MeshPassShaders
     ShadowPassShaders shadow;
     ShadowPassShaders sunShadow;
     GfxShaderStage shadowProbe;
+    AmbientOcclusionShaders ambientOcclusion;
 };
 
 struct MeshPassPsos
@@ -158,6 +161,7 @@ struct MeshPass
     ShadowPass shadows{};
     SunShadow sunShadow{};
     ShadowProbe shadowProbe{};
+    AmbientOcclusion ambientOcclusion{};
     GfxGpuHeap visibleClusterHeap{};
     GfxGpuHeap retestClusterHeap{};
     GfxGpuHeap cullingStateHeap{};

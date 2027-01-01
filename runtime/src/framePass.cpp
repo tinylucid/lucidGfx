@@ -7,8 +7,8 @@ static constexpr u32 TimestampCount = FramePassCount + 1u;
 
 static constexpr const char *PassNames[] =
 {
-    "Cull 1", "Draw 1", "Pyramid", "Cull 2", "Draw 2", "Lamp Shadows", "Sun Shadow", "Light Cull", "Shading",
-    "Transparent", "Shadow Probe", "Readback", "Blit", "Debug UI"
+    "Cull 1", "Draw 1", "Pyramid", "Cull 2", "Draw 2", "Lamp Shadows", "Sun Shadow", "AO", "Light Cull",
+    "Shading", "Transparent", "Shadow Probe", "Readback", "Blit", "Debug UI"
 };
 
 static_assert(ARRAY_COUNT(PassNames) == FramePassCount, "Missing pass name.");

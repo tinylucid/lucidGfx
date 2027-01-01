@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/src/ambientOcclusion.h"
 #include "runtime/src/arena.h"
 #include "runtime/src/gfx.h"
 #include "runtime/src/shadowUi.h"
@@ -76,6 +77,7 @@ struct DebugUiSettings
     bool isCullingFrozen;
     bool isTurntableEnabled;
     bool isCameraResetRequested;
+    AmbientOcclusionSettings ambientOcclusion;
     ShadowUiSettings shadows;
 };
 

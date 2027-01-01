@@ -27,7 +27,13 @@ void shadeMain(uint2 pixel : SV_DispatchThreadID, uniform GpuMeshPassParams *pPa
     float3 color = BackgroundColor;
     if (visibility != GpuInvalidVisibility)
     {
-        color = shadeVisibility(pParams, float2(pixel) + 0.5f, visibility, opacity);
+        float ambientVisibility = 1.0f;
+        if (pParams->ambientOcclusionTextureIndex != GpuInvalidTexture)
+        {
+            Texture2D<float> occlusionTexture = ResourceDescriptorHeap[pParams->ambientOcclusionTextureIndex];
+            ambientVisibility = occlusionTexture[pixel];
+        }
+        color = shadeVisibility(pParams, float2(pixel) + 0.5f, visibility, ambientVisibility, opacity);
     }
     if ((pParams->shadingMode == GpuShadingModeDepthPyramid) && (pParams->pyramidMipCount > 0u))
     {

@@ -16,14 +16,15 @@ enum class FramePass : u32
     DrawSecond = 4u,
     LocalShadows = 5u,
     SunShadow = 6u,
-    LightCull = 7u,
-    Shade = 8u,
-    Transparent = 9u,
-    ShadowProbe = 10u,
-    Readback = 11u, // Of the culling counters.
-    Blit = 12u,
-    DebugUi = 13u,
-    Count = 14u
+    AmbientOcclusion = 7u,
+    LightCull = 8u,
+    Shade = 9u,
+    Transparent = 10u,
+    ShadowProbe = 11u,
+    Readback = 12u, // Of the culling counters.
+    Blit = 13u,
+    DebugUi = 14u,
+    Count = 15u
 };
 
 constexpr u32 FramePassCount = static_cast<u32>(FramePass::Count);
