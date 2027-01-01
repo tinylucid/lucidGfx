@@ -405,7 +405,6 @@ static void onKeyboardEnter(void *pData, wl_keyboard *pKeyboard, u32 serial, wl_
 static void onKeyboardLeave(void *pData, wl_keyboard *pKeyboard, u32 serial, wl_surface *pSurface)
 {
     PlatformWindow *pWindow = asWindow(pData);
-    pWindow->input.escapePressed = false;
     releaseMoveKeys(pWindow);
 }
 
@@ -423,7 +422,6 @@ static void onKeyboardKey(void *pData, wl_keyboard *pKeyboard, u32 serial, u32 t
 
     if (keysym == XKB_KEY_Escape)
     {
-        pWindow->input.escapePressed = isPressed;
         if (isPressed)
         {
             pWindow->shouldClose = true;
@@ -455,13 +453,6 @@ static void onKeyboardKey(void *pData, wl_keyboard *pKeyboard, u32 serial, u32 t
         if (isPressed)
         {
             pWindow->input.shadowProbePressed = true;
-        }
-    }
-    else if (keysym == XKB_KEY_F1)
-    {
-        if (isPressed)
-        {
-            pWindow->input.debugTextTogglePressed = true;
         }
     }
     else if (keysym == XKB_KEY_F2)
@@ -847,7 +838,6 @@ bool platformPumpEvents(PlatformWindow *pWindow)
     pWindow->input.cameraResetPressed = false;
     pWindow->input.shadingModePressed = false;
     pWindow->input.shadowProbePressed = false;
-    pWindow->input.debugTextTogglePressed = false;
     pWindow->input.debugUiTogglePressed = false;
     pWindow->input.scrollDelta = 0.0f;
 

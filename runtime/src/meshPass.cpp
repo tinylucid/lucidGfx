@@ -810,6 +810,7 @@ static void destroyTargets(MeshPass *pPass)
     gfxDestroyTexture(pPass->pDepthPyramid);
     pPass->pDepthPyramid = nullptr;
     pPass->pyramidMipCount = 0u;
+    pPass->hasPyramid = false;
     pPass->pyramidView.isValid = false;
     gfxDestroyTexture(pPass->pVisibilityTarget);
     gfxDestroyTexture(pPass->pDepthTarget);
@@ -927,14 +928,17 @@ const GfxRenderView *meshPassRender(MeshPass *pPass, FramePassRecorder *pRecorde
         framePassEnd(pRecorder);
     }
 
-    gfxBarrier(pCommands, GfxStageCompute | GfxStageRaster, GfxStageBlit | GfxStageCopy);
+    framePassBegin(pRecorder, FramePass::Readback);
+    gfxBarrier(pCommands, GfxStageCompute, GfxStageCopy);
     gfxCopyGpuHeap(pCommands, &pPass->frameHeaps[slot], stateOffset, &pPass->cullingStateHeap, 0u,
                    sizeof(GpuCullingState));
     gfxBarrier(pCommands, GfxStageCopy, GfxStageHost);
+    framePassEnd(pRecorder);
 
     pPass->pyramidView.view = makeOcclusionView(pDesc->relativeToClip);
     pPass->pyramidView.cameraPosition = pDesc->cameraPosition;
     pPass->pyramidView.isValid = usesPyramid;
+    pPass->hasPyramid = isFrozen ? pPass->hasPyramid : usesPyramid;
     return pPass->pColorTarget;
 }
 
@@ -997,11 +1001,15 @@ static void writeFrameConstants(MeshPass *pPass, const MeshPassDrawDesc &desc, u
         params.shadowAtlasHeight = pPass->shadows.atlasExtent.y;
     }
 
-    if (usesPyramid)
+    // Frozen culling keeps showing the pyramid that it has last used.
+    if (usesPyramid || (desc.isCullingFrozen && pPass->hasPyramid))
     {
         params.pyramidTextureIndex = gfxGetSampledIndex(pPass->pDepthPyramid);
         params.pyramidMipCount = pPass->pyramidMipCount;
         params.debugPyramidMip = desc.debugPyramidMip;
+    }
+    if (usesPyramid)
+    {
         params.flags |= pPass->pyramidView.isValid ? GpuMeshPassFlagTestPreviousPyramid : 0u;
         params.previousView = pPass->pyramidView.view;
         params.previousView.cameraOffset = toGpuFloat4(

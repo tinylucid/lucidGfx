@@ -168,6 +168,7 @@ struct MeshPass
     GfxRenderView *pColorTarget = nullptr;
     GfxRenderView *pDepthPyramid = nullptr; // Null if the targets are too large for it.
     u32 pyramidMipCount = 0u;
+    bool hasPyramid = false; // Built by the last frame that was not frozen.
     MeshPassPyramidView pyramidView{};
     glm::uvec2 targetExtent{ 0u, 0u };
     MeshPassMesh *pMeshes = nullptr;

@@ -155,7 +155,6 @@ struct GfxCommandBuffer
 {
     GfxDevice *pDevice = nullptr;
     VkCommandBuffer hCommandBuffer = VK_NULL_HANDLE;
-    const GfxPso *pActivePso = nullptr;
     u32 swapchainImageIndex = MaxSwapchainImages;
     bool hasAcquiredSwapchain = false;
     bool isRecording = false;
@@ -975,7 +974,6 @@ static bool createDescriptorHeap(GfxDevice *pDevice)
     props.pNext = &heapProps;
     vkGetPhysicalDeviceProperties2(pDevice->hPhysicalDevice, &props);
 
-    pDevice->caps.maxPushDataSize = static_cast<u32>(heapProps.maxPushDataSize);
     pDevice->descriptorStrideBytes = alignUp64(heapProps.imageDescriptorSize, heapProps.imageDescriptorAlignment);
     pDevice->descriptorHeapReservedBytes = heapProps.minResourceHeapReservedRange;
 
@@ -1411,12 +1409,7 @@ GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc)
     pDevice->hasSwapchainMaintenance1 = enableSwapchainMaint1;
 
     stringCopyBounded(pDevice->caps.deviceName, ARRAY_COUNT(pDevice->caps.deviceName), selectedProps.deviceName);
-    pDevice->caps.queueCount = 1u;
     pDevice->caps.timestampPeriodNs = selectedProps.limits.timestampPeriod;
-    pDevice->caps.supportsShaderObject = true;
-    pDevice->caps.supportsMeshShader = true;
-    pDevice->caps.supportsDescriptorHeap = true;
-    pDevice->caps.supportsIndirectMeshDraw = true;
 
     if (!createDescriptorHeap(pDevice))
     {
@@ -1568,15 +1561,6 @@ const GfxDeviceCaps *gfxGetDeviceCaps(const GfxDevice *pDevice)
         return nullptr;
     }
     return &pDevice->caps;
-}
-
-u32 gfxGetSwapchainImageCount(const GfxDevice *pDevice)
-{
-    if (pDevice == nullptr)
-    {
-        return 0u;
-    }
-    return pDevice->swapchain.imageCount;
 }
 
 static u32 findMemoryTypeIndex(VkPhysicalDevice hPhys, u32 typeFilter, VkMemoryPropertyFlags requiredFlags)
@@ -2359,7 +2343,6 @@ GfxCommandBuffer *gfxBeginCommands(GfxCommandPool *pPool)
     pCmd->swapchainImageIndex = MaxSwapchainImages;
     pCmd->hasAcquiredSwapchain = false;
     pCmd->isRecording = true;
-    pCmd->pActivePso = nullptr;
     return pCmd;
 }
 
@@ -2780,7 +2763,6 @@ void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDes
 
     vkCmdBeginRendering(pCommands->hCommandBuffer, &renderingInfo);
     setDefaultGraphicsDynamicState(pCommands->hCommandBuffer, renderExtent, count);
-    pCommands->pActivePso = nullptr;
 }
 
 void gfxEndRendering(GfxCommandBuffer *pCommands)
@@ -2791,23 +2773,6 @@ void gfxEndRendering(GfxCommandBuffer *pCommands)
     }
 
     vkCmdEndRendering(pCommands->hCommandBuffer);
-}
-
-void gfxSetViewport(GfxCommandBuffer *pCommands, const GfxViewport *pViewport)
-{
-    if ((pCommands == nullptr) || (pViewport == nullptr))
-    {
-        return;
-    }
-
-    VkViewport vkViewport{};
-    vkViewport.x = pViewport->origin.x;
-    vkViewport.y = pViewport->origin.y;
-    vkViewport.width = pViewport->extent.x;
-    vkViewport.height = pViewport->extent.y;
-    vkViewport.minDepth = pViewport->depthRange.x;
-    vkViewport.maxDepth = pViewport->depthRange.y;
-    vkCmdSetViewportWithCount(pCommands->hCommandBuffer, 1u, &vkViewport);
 }
 
 void gfxSetScissor(GfxCommandBuffer *pCommands, const GfxScissor *pScissor)
@@ -3007,7 +2972,6 @@ void gfxBindPso(GfxCommandBuffer *pCommands, const GfxPso *pPso)
         return;
     }
 
-    pCommands->pActivePso = pPso;
     if (pPso->hComputeShader != VK_NULL_HANDLE)
     {
         const VkShaderStageFlagBits computeStage = VK_SHADER_STAGE_COMPUTE_BIT;

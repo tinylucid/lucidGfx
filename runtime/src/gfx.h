@@ -144,13 +144,6 @@ struct GfxTextureDesc
     u32 usage; // GfxTextureUsage bitmask.
 };
 
-struct GfxViewport
-{
-    glm::vec2 origin;
-    glm::vec2 extent;
-    glm::vec2 depthRange;
-};
-
 struct GfxScissor
 {
     glm::ivec2 offset;
@@ -176,13 +169,7 @@ struct GfxDeviceInit
 struct GfxDeviceCaps
 {
     char deviceName[256];
-    u32 queueCount;
-    u32 maxPushDataSize;
     f32 timestampPeriodNs;
-    bool supportsShaderObject;
-    bool supportsMeshShader;
-    bool supportsDescriptorHeap;
-    bool supportsIndirectMeshDraw;
 };
 
 struct GfxTimelinePoint
@@ -260,7 +247,6 @@ struct GfxRenderingDesc
 [[nodiscard]] GfxDeviceInit gfxCreateDevice(const GfxDeviceDesc *pDesc);
 void gfxDestroyDevice(GfxDevice *pDevice);
 [[nodiscard]] const GfxDeviceCaps *gfxGetDeviceCaps(const GfxDevice *pDevice);
-[[nodiscard]] u32 gfxGetSwapchainImageCount(const GfxDevice *pDevice);
 [[nodiscard]] GfxResult gfxSetPresentMode(GfxDevice *pDevice, GfxPresentMode mode);
 void gfxWaitIdle(GfxDevice *pDevice);
 
@@ -318,7 +304,6 @@ void gfxEndCommands(GfxCommandBuffer *pCommands);
 
 void gfxBeginRendering(GfxCommandBuffer *pCommands, const GfxRenderingDesc *pDesc);
 void gfxEndRendering(GfxCommandBuffer *pCommands);
-void gfxSetViewport(GfxCommandBuffer *pCommands, const GfxViewport *pViewport);
 void gfxSetScissor(GfxCommandBuffer *pCommands, const GfxScissor *pScissor);
 
 [[nodiscard]] GfxPso *gfxCreateGraphicsPso(GfxDevice *pDevice, const GfxGraphicsPsoDesc *pDesc);

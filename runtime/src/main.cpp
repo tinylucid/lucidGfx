@@ -8,10 +8,6 @@
 #include "runtime/src/stringUtil.h"
 #include "shared/gpuAbi.h"
 
-#if defined(LUCID_DEBUG)
-    #include "runtime/src/debugOverlay.h"
-#endif
-
 #include <glm/common.hpp>
 #include <glm/gtc/constants.hpp>
 #include <glm/trigonometric.hpp>
@@ -42,8 +38,6 @@ static_assert(FramePassCount <= DebugUiMaxPasses, "The debug UI must show all pa
 static_assert(MeshPassMaxFiles <= MeshPassMaxInstances, "Every .meshbin must fit as an instance.");
 
 #if defined(LUCID_DEBUG)
-static_assert(FramesInFlight <= DebugOverlayFrameSlots, "DebugOverlayFrameSlots must cover FramesInFlight.");
-
 // Lets every file of one cook pass arrive before reloading, so stages are never mixed across versions.
 static constexpr u64 ShaderReloadDelayNs = 10000000ull;
 #endif
@@ -56,17 +50,9 @@ enum class FramePaceMode : u32
     Count = 3u
 };
 
-struct FramePaceInfo
+static constexpr GfxPresentMode PresentModeLut[static_cast<u32>(FramePaceMode::Count)] =
 {
-    const char *pLabel;
-    GfxPresentMode presentMode;
-};
-
-static constexpr FramePaceInfo FramePaceLut[static_cast<u32>(FramePaceMode::Count)] =
-{
-    { "VSYNC", GfxPresentMode::Vsync },
-    { "MAILBOX 144", GfxPresentMode::Mailbox },
-    { "UNCAPPED", GfxPresentMode::Immediate }
+    GfxPresentMode::Vsync, GfxPresentMode::Mailbox, GfxPresentMode::Immediate
 };
 
 static constexpr const char *PresentModeNames[] =
@@ -83,44 +69,62 @@ static constexpr const char *ShaderDirs[] =
 #endif
 };
 
-static constexpr u32 MaxShadersPerSet = 19u;
-
 enum class ShaderSet : u32
 {
     Triangle = 0u,
     MeshPass = 1u,
-    DebugText = 2u,
-    DebugUi = 3u,
-    Count = 4u
+    DebugUi = 2u,
+    Count = 3u
 };
 
-// Shaders that are created and reloaded together.
-struct ShaderSetInfo
-{
-    const char *pName;
-    const char *pFiles[MaxShadersPerSet];
-    u32 fileCount;
-};
+static constexpr const char *ShaderSetNames[] = { "triangle", "meshPass", "debugUi" };
+static_assert(ARRAY_COUNT(ShaderSetNames) == static_cast<u32>(ShaderSet::Count), "Missing shader set name.");
 
-static constexpr ShaderSetInfo ShaderSetLut[static_cast<u32>(ShaderSet::Count)] =
-{
-    { "triangle", { "triangle.vert.shdr", "triangle.frag.shdr" }, 2u },
-    { "meshPass", { "clusterCull.comp.shdr", "clusterRetest.comp.shdr", "depthPyramid.comp.shdr",
-                    "visibility.mesh.shdr", "visibility.frag.shdr", "visibilityMasked.mesh.shdr",
-                    "visibilityMasked.frag.shdr", "visibilityShade.comp.shdr", "transparent.frag.shdr",
-                    "lightCull.comp.shdr", "shadowCull.comp.shdr", "shadowDepth.mesh.shdr",
-                    "shadowMasked.mesh.shdr", "shadowMasked.frag.shdr", "sunShadowCull.comp.shdr",
-                    "sunShadowDepth.mesh.shdr", "sunShadowMasked.mesh.shdr", "sunShadowMasked.frag.shdr",
-                    "shadowProbe.comp.shdr" }, 19u },
-    { "debugText", { "debugText.vert.shdr", "debugText.frag.shdr" }, 2u },
-    { "debugUi", { "debugUi.vert.shdr", "debugUi.frag.shdr" }, 2u }
-};
-
-// Stages in the file order of the shader set.
+// The stages of all shaders. Loading a shader set only fills in its own.
 struct LoadedShaders
 {
-    GfxShaderStage stages[MaxShadersPerSet];
+    GfxShaderStage triangleVertex;
+    GfxShaderStage triangleFragment;
+    MeshPassShaders meshPass;
+    GfxShaderStage debugUiVertex;
+    GfxShaderStage debugUiFragment;
 };
+
+struct ShaderFile
+{
+    ShaderSet shaderSet; // Shaders of a set are created and reloaded together.
+    const char *pName;
+    usize stageOffsetBytes; // In LoadedShaders.
+};
+
+static constexpr ShaderFile ShaderFiles[] =
+{
+    { ShaderSet::Triangle, "triangle.vert.shdr", offsetof(LoadedShaders, triangleVertex) },
+    { ShaderSet::Triangle, "triangle.frag.shdr", offsetof(LoadedShaders, triangleFragment) },
+    { ShaderSet::MeshPass, "clusterCull.comp.shdr", offsetof(LoadedShaders, meshPass.clusterCull) },
+    { ShaderSet::MeshPass, "clusterRetest.comp.shdr", offsetof(LoadedShaders, meshPass.clusterRetest) },
+    { ShaderSet::MeshPass, "depthPyramid.comp.shdr", offsetof(LoadedShaders, meshPass.depthPyramid) },
+    { ShaderSet::MeshPass, "visibility.mesh.shdr", offsetof(LoadedShaders, meshPass.visibilityMesh) },
+    { ShaderSet::MeshPass, "visibility.frag.shdr", offsetof(LoadedShaders, meshPass.visibilityFragment) },
+    { ShaderSet::MeshPass, "visibilityMasked.mesh.shdr", offsetof(LoadedShaders, meshPass.maskedMesh) },
+    { ShaderSet::MeshPass, "visibilityMasked.frag.shdr", offsetof(LoadedShaders, meshPass.maskedFragment) },
+    { ShaderSet::MeshPass, "visibilityShade.comp.shdr", offsetof(LoadedShaders, meshPass.visibilityShade) },
+    { ShaderSet::MeshPass, "transparent.frag.shdr", offsetof(LoadedShaders, meshPass.transparentFragment) },
+    { ShaderSet::MeshPass, "lightCull.comp.shdr", offsetof(LoadedShaders, meshPass.lightCull) },
+    { ShaderSet::MeshPass, "shadowCull.comp.shdr", offsetof(LoadedShaders, meshPass.shadow.cull) },
+    { ShaderSet::MeshPass, "shadowDepth.mesh.shdr", offsetof(LoadedShaders, meshPass.shadow.depthMesh) },
+    { ShaderSet::MeshPass, "shadowMasked.mesh.shdr", offsetof(LoadedShaders, meshPass.shadow.maskedMesh) },
+    { ShaderSet::MeshPass, "shadowMasked.frag.shdr", offsetof(LoadedShaders, meshPass.shadow.maskedFragment) },
+    { ShaderSet::MeshPass, "sunShadowCull.comp.shdr", offsetof(LoadedShaders, meshPass.sunShadow.cull) },
+    { ShaderSet::MeshPass, "sunShadowDepth.mesh.shdr", offsetof(LoadedShaders, meshPass.sunShadow.depthMesh) },
+    { ShaderSet::MeshPass, "sunShadowMasked.mesh.shdr", offsetof(LoadedShaders, meshPass.sunShadow.maskedMesh) },
+    { ShaderSet::MeshPass, "sunShadowMasked.frag.shdr", offsetof(LoadedShaders, meshPass.sunShadow.maskedFragment) },
+    { ShaderSet::MeshPass, "shadowProbe.comp.shdr", offsetof(LoadedShaders, meshPass.shadowProbe) },
+    { ShaderSet::DebugUi, "debugUi.vert.shdr", offsetof(LoadedShaders, debugUiVertex) },
+    { ShaderSet::DebugUi, "debugUi.frag.shdr", offsetof(LoadedShaders, debugUiFragment) }
+};
+static_assert((ARRAY_COUNT(ShaderFiles) * sizeof(GfxShaderStage)) == sizeof(LoadedShaders),
+              "Every shader stage needs a file.");
 
 struct MeshList
 {
@@ -191,9 +195,6 @@ struct App
     bool hasDebugUi = false;
 
 #if defined(LUCID_DEBUG)
-    DebugOverlay debugOverlay{};
-    bool hasDebugOverlay = false;
-    bool isDebugOverlayVisible = false;
     PlatformDirWatch shaderWatch{};
     ShaderReloadState shaderReload{};
 #endif
@@ -207,7 +208,7 @@ static bool loadMeshes(App *pApp, const MeshList &meshList);
 static void placeSceneCamera(App *pApp);
 static bool createDebugUi(App *pApp, Arena *pArena);
 static bool loadShaders(ShaderSet shaderSet, Arena *pArena, LoadedShaders *pOutShaders);
-static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders);
+static GfxShaderStage *getShaderStage(LoadedShaders *pShaders, usize offsetBytes);
 static bool loadShaderStage(const char *pFileName, Arena *pArena, GfxShaderStage *pOutStage);
 static void destroyApp(App *pApp);
 static void beginFrameStats(FrameStats *pStats);
@@ -231,16 +232,11 @@ static void paceFrame(App *pApp, bool wasPresented);
 static void endFrameStats(FrameStats *pStats, bool wasPresented);
 
 #if defined(LUCID_DEBUG)
-static bool createDebugOverlay(App *pApp, Arena *pArena);
 static void updateShaderReload(App *pApp);
-static bool isShaderFileOf(const ShaderSetInfo &shaderSet, const char *pFileName);
 static void reloadShaderSet(App *pApp, ShaderSet shaderSet, Arena *pArena);
 static bool reloadTrianglePso(App *pApp, Arena *pArena);
 static bool reloadMeshPass(App *pApp, Arena *pArena);
-static bool reloadDebugOverlay(App *pApp, Arena *pArena);
 static bool reloadDebugUi(App *pApp, Arena *pArena);
-static void updateDebugOverlay(App *pApp);
-static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent);
 #endif
 
 static bool createApp(App *pApp, const MeshList &meshList)
@@ -266,7 +262,7 @@ static bool createApp(App *pApp, const MeshList &meshList)
     deviceDesc.pArena = &pApp->arena;
     deviceDesc.pNativeWindow = &nativeWindow;
     deviceDesc.swapchainFormat = SwapchainFormat;
-    deviceDesc.presentMode = FramePaceLut[static_cast<u32>(pApp->paceMode)].presentMode;
+    deviceDesc.presentMode = PresentModeLut[static_cast<u32>(pApp->paceMode)];
     deviceDesc.desiredSwapchainImageCount = SwapchainImageCount;
     deviceDesc.enableValidation = true;
 
@@ -331,17 +327,6 @@ static bool createPsos(App *pApp, const MeshList &meshList)
     {
         platformLogError("Debug UI disabled (failed to load/create debugUi shaders).");
     }
-#if defined(LUCID_DEBUG)
-    if (pApp->pTrianglePso != nullptr)
-    {
-        pApp->hasDebugOverlay = createDebugOverlay(pApp, pShaderArena);
-        if (!pApp->hasDebugOverlay)
-        {
-            platformLogError("Debug text overlay disabled (failed to load/create debugText shaders).");
-        }
-    }
-#endif
-
     return pApp->pTrianglePso != nullptr;
 }
 
@@ -358,8 +343,8 @@ static GfxPso *createTrianglePso(GfxDevice *pDevice, Arena *pArena)
     colorTarget.writeMask = 0x0Fu;
 
     GfxGraphicsPsoDesc psoDesc{};
-    psoDesc.vertex = shaders.stages[0];
-    psoDesc.fragment = shaders.stages[1];
+    psoDesc.vertex = shaders.triangleVertex;
+    psoDesc.fragment = shaders.triangleFragment;
     psoDesc.pColorTargets = &colorTarget;
     psoDesc.colorTargetCount = 1u;
     psoDesc.depthMode = GfxDepthMode::Disabled;
@@ -375,11 +360,10 @@ static bool createMeshPass(App *pApp, const MeshList &meshList, Arena *pArena)
         return false;
     }
 
-    const MeshPassShaders meshPassShaders = toMeshPassShaders(shaders);
     pApp->pMeshInstances = static_cast<MeshPassInstance*>(
         arenaAlloc(&pApp->arena, sizeof(MeshPassInstance) * MeshPassMaxInstances, alignof(MeshPassInstance)));
     if ((pApp->pMeshInstances == nullptr) ||
-        !meshPassCreate(pApp->pDevice, &pApp->arena, &meshPassShaders, &pApp->meshPass))
+        !meshPassCreate(pApp->pDevice, &pApp->arena, &shaders.meshPass, &pApp->meshPass))
     {
         return false;
     }
@@ -463,16 +447,17 @@ static bool createDebugUi(App *pApp, Arena *pArena)
 {
     LoadedShaders shaders{};
     return loadShaders(ShaderSet::DebugUi, pArena, &shaders) &&
-           debugUiCreate(pApp->pDevice, &pApp->arena, &shaders.stages[0], &shaders.stages[1], SwapchainFormat,
+           debugUiCreate(pApp->pDevice, &pApp->arena, &shaders.debugUiVertex, &shaders.debugUiFragment, SwapchainFormat,
                          &pApp->debugUi);
 }
 
 static bool loadShaders(ShaderSet shaderSet, Arena *pArena, LoadedShaders *pOutShaders)
 {
-    const ShaderSetInfo &info = ShaderSetLut[static_cast<u32>(shaderSet)];
-    for (u32 i = 0u; i < info.fileCount; i += 1u)
+    for (u32 i = 0u; i < ARRAY_COUNT(ShaderFiles); i += 1u)
     {
-        if (!loadShaderStage(info.pFiles[i], pArena, &pOutShaders->stages[i]))
+        const ShaderFile &file = ShaderFiles[i];
+        if ((file.shaderSet == shaderSet) &&
+            !loadShaderStage(file.pName, pArena, getShaderStage(pOutShaders, file.stageOffsetBytes)))
         {
             return false;
         }
@@ -480,29 +465,9 @@ static bool loadShaders(ShaderSet shaderSet, Arena *pArena, LoadedShaders *pOutS
     return true;
 }
 
-static MeshPassShaders toMeshPassShaders(const LoadedShaders &shaders)
+static GfxShaderStage *getShaderStage(LoadedShaders *pShaders, usize offsetBytes)
 {
-    MeshPassShaders result{};
-    result.clusterCull = shaders.stages[0];
-    result.clusterRetest = shaders.stages[1];
-    result.depthPyramid = shaders.stages[2];
-    result.visibilityMesh = shaders.stages[3];
-    result.visibilityFragment = shaders.stages[4];
-    result.maskedMesh = shaders.stages[5];
-    result.maskedFragment = shaders.stages[6];
-    result.visibilityShade = shaders.stages[7];
-    result.transparentFragment = shaders.stages[8];
-    result.lightCull = shaders.stages[9];
-    result.shadow.cull = shaders.stages[10];
-    result.shadow.depthMesh = shaders.stages[11];
-    result.shadow.maskedMesh = shaders.stages[12];
-    result.shadow.maskedFragment = shaders.stages[13];
-    result.sunShadow.cull = shaders.stages[14];
-    result.sunShadow.depthMesh = shaders.stages[15];
-    result.sunShadow.maskedMesh = shaders.stages[16];
-    result.sunShadow.maskedFragment = shaders.stages[17];
-    result.shadowProbe = shaders.stages[18];
-    return result;
+    return reinterpret_cast<GfxShaderStage*>(reinterpret_cast<u8*>(pShaders) + offsetBytes);
 }
 
 static bool loadShaderStage(const char *pFileName, Arena *pArena, GfxShaderStage *pOutStage)
@@ -543,7 +508,6 @@ static void destroyApp(App *pApp)
     }
     gfxDestroyTimelineSemaphore(pApp->pFrameTimeline);
 #if defined(LUCID_DEBUG)
-    debugOverlayDestroy(&pApp->debugOverlay);
     platformDestroyDirWatch(&pApp->shaderWatch);
 #endif
     debugUiDestroy(&pApp->debugUi);
@@ -749,7 +713,7 @@ static void updatePaceMode(App *pApp)
 
 static void setPaceMode(App *pApp, FramePaceMode mode)
 {
-    if (gfxSetPresentMode(pApp->pDevice, FramePaceLut[static_cast<u32>(mode)].presentMode) == GfxResult::Success)
+    if (gfxSetPresentMode(pApp->pDevice, PresentModeLut[static_cast<u32>(mode)]) == GfxResult::Success)
     {
         pApp->paceMode = mode;
     }
@@ -919,9 +883,6 @@ static GfxResult renderFrame(App *pApp, bool *pOutPresented)
         gfxBindPso(pCommands, pApp->pTrianglePso);
         gfxDraw(pCommands, 0u, 3u, 1u, 0u, 0u);
     }
-#if defined(LUCID_DEBUG)
-    drawDebugOverlay(pApp, pCommands, slotIndex, frame.extent);
-#endif
     debugUiDraw(&pApp->debugUi, pCommands, slotIndex);
     gfxEndRendering(pCommands);
     framePassEnd(&recorder);
@@ -988,6 +949,7 @@ static void renderMeshes(App *pApp, FramePassRecorder *pRecorder, const GfxRende
 
     const GfxRenderView *pColor = meshPassRender(&pApp->meshPass, pRecorder, &drawDesc);
     framePassBegin(pRecorder, FramePass::Blit);
+    gfxBarrier(pRecorder->pCommands, GfxStageCompute | GfxStageRaster, GfxStageBlit);
     gfxBlit(pRecorder->pCommands, pColor, pBackbuffer);
     framePassEnd(pRecorder);
 }
@@ -1030,25 +992,18 @@ static void endFrameStats(FrameStats *pStats, bool wasPresented)
 }
 
 #if defined(LUCID_DEBUG)
-static bool createDebugOverlay(App *pApp, Arena *pArena)
-{
-    LoadedShaders shaders{};
-    return loadShaders(ShaderSet::DebugText, pArena, &shaders) &&
-           debugOverlayCreate(pApp->pDevice, &shaders.stages[0], &shaders.stages[1], SwapchainFormat,
-                              &pApp->debugOverlay);
-}
-
 static void updateShaderReload(App *pApp)
 {
     ShaderReloadState *pReload = &pApp->shaderReload;
     char fileName[MaxPathBytes];
     while (platformNextChangedFile(&pApp->shaderWatch, fileName, MaxPathBytes))
     {
-        for (u32 i = 0u; i < ARRAY_COUNT(ShaderSetLut); i += 1u)
+        // Without a name, any file may have changed.
+        for (u32 i = 0u; i < ARRAY_COUNT(ShaderFiles); i += 1u)
         {
-            if (isShaderFileOf(ShaderSetLut[i], fileName))
+            if ((fileName[0] == '\0') || stringEquals(fileName, ShaderFiles[i].pName))
             {
-                pReload->isStale[i] = true;
+                pReload->isStale[static_cast<u32>(ShaderFiles[i].shaderSet)] = true;
                 pReload->lastChangeNs = platformGetTimeNs();
             }
         }
@@ -1078,16 +1033,6 @@ static void updateShaderReload(App *pApp)
     }
 }
 
-static bool isShaderFileOf(const ShaderSetInfo &shaderSet, const char *pFileName)
-{
-    bool isMatch = pFileName[0] == '\0';
-    for (u32 i = 0u; i < shaderSet.fileCount; i += 1u)
-    {
-        isMatch = isMatch || stringEquals(pFileName, shaderSet.pFiles[i]);
-    }
-    return isMatch;
-}
-
 static void reloadShaderSet(App *pApp, ShaderSet shaderSet, Arena *pArena)
 {
     bool isReloaded = false;
@@ -1103,9 +1048,6 @@ static void reloadShaderSet(App *pApp, ShaderSet shaderSet, Arena *pArena)
             }
             isReloaded = reloadMeshPass(pApp, pArena);
             break;
-        case ShaderSet::DebugText:
-            isReloaded = reloadDebugOverlay(pApp, pArena);
-            break;
         case ShaderSet::DebugUi:
             isReloaded = reloadDebugUi(pApp, pArena);
             break;
@@ -1114,7 +1056,7 @@ static void reloadShaderSet(App *pApp, ShaderSet shaderSet, Arena *pArena)
     }
 
     char message[128];
-    const char *pShaderName = ShaderSetLut[static_cast<u32>(shaderSet)].pName;
+    const char *pShaderName = ShaderSetNames[static_cast<u32>(shaderSet)];
     if (isReloaded)
     {
         stringConcatBounded(message, sizeof(message), "Reloaded shader ", pShaderName);
@@ -1148,21 +1090,7 @@ static bool reloadMeshPass(App *pApp, Arena *pArena)
         return false;
     }
 
-    const MeshPassShaders meshPassShaders = toMeshPassShaders(shaders);
-    return meshPassSetShaders(&pApp->meshPass, &meshPassShaders);
-}
-
-static bool reloadDebugOverlay(App *pApp, Arena *pArena)
-{
-    if (!pApp->hasDebugOverlay)
-    {
-        pApp->hasDebugOverlay = createDebugOverlay(pApp, pArena);
-        return pApp->hasDebugOverlay;
-    }
-
-    LoadedShaders shaders{};
-    return loadShaders(ShaderSet::DebugText, pArena, &shaders) &&
-           debugOverlaySetShaders(&pApp->debugOverlay, &shaders.stages[0], &shaders.stages[1], SwapchainFormat);
+    return meshPassSetShaders(&pApp->meshPass, &shaders.meshPass);
 }
 
 static bool reloadDebugUi(App *pApp, Arena *pArena)
@@ -1175,43 +1103,9 @@ static bool reloadDebugUi(App *pApp, Arena *pArena)
 
     LoadedShaders shaders{};
     return loadShaders(ShaderSet::DebugUi, pArena, &shaders) &&
-           debugUiSetShaders(&pApp->debugUi, &shaders.stages[0], &shaders.stages[1], SwapchainFormat);
+           debugUiSetShaders(&pApp->debugUi, &shaders.debugUiVertex, &shaders.debugUiFragment, SwapchainFormat);
 }
 
-static void updateDebugOverlay(App *pApp)
-{
-    if (platformGetInputState(&pApp->window).debugTextTogglePressed)
-    {
-        pApp->isDebugOverlayVisible = !pApp->isDebugOverlayVisible;
-    }
-}
-
-static void drawDebugOverlay(App *pApp, GfxCommandBuffer *pCommands, u32 slotIndex, glm::uvec2 extent)
-{
-    if (!pApp->hasDebugOverlay || !pApp->isDebugOverlayVisible)
-    {
-        return;
-    }
-
-    DebugOverlayMetrics metrics{};
-    metrics.pGpuName = gfxGetDeviceCaps(pApp->pDevice)->deviceName;
-    metrics.fps = pApp->stats.fps;
-    metrics.frameIntervalNs = pApp->stats.frameIntervalNs;
-    metrics.cpuWorkNs = pApp->stats.cpuWorkNs;
-    metrics.gpuFrameNs = pApp->stats.gpuTimes.frameNs;
-    metrics.frameIndex = pApp->submittedFrameCount;
-    metrics.visibleClusterCount = pApp->stats.counters.clusterCount;
-    metrics.totalClusterCount = pApp->meshPass.totals.clusterCount;
-    metrics.extent = extent;
-    metrics.swapchainImageCount = gfxGetSwapchainImageCount(pApp->pDevice);
-    metrics.pPresentMode = FramePaceLut[static_cast<u32>(pApp->paceMode)].pLabel;
-
-    debugOverlayBeginFrame(&pApp->debugOverlay, slotIndex, extent);
-    debugOverlayAddMetrics(&pApp->debugOverlay, &metrics);
-    gfxBeginLabel(pCommands, "debugText");
-    debugOverlayDraw(&pApp->debugOverlay, pCommands);
-    gfxEndLabel(pCommands);
-}
 #endif
 
 int main(int argc, char **ppArgv)
@@ -1236,7 +1130,6 @@ int main(int argc, char **ppArgv)
         beginFrameStats(&app.stats);
 #if defined(LUCID_DEBUG)
         updateShaderReload(&app);
-        updateDebugOverlay(&app);
 #endif
         beginDebugUi(&app);
         updatePaceMode(&app);

@@ -33,12 +33,10 @@ struct PlatformInputState
     bool backKeyDown;
     bool leftKeyDown;
     bool rightKeyDown;
-    bool escapePressed;
     bool vsyncTogglePressed;
     bool cameraResetPressed;
     bool shadingModePressed;
     bool shadowProbePressed;
-    bool debugTextTogglePressed;
     bool debugUiTogglePressed;
 };
 

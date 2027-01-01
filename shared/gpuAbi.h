@@ -246,16 +246,9 @@ struct GPU_ALIGN(16) GpuVisibleCluster
     u32 instanceId;
     u32 localClusterIndex;
     u32 materialId;
-    u32 flags;
     u32 pad0;
     u32 pad1;
-};
-
-// 16 bytes: universal push-data payload for vkCmdPushDataEXT.
-struct GPU_ALIGN(8) GpuPassPushData
-{
-    u64 frameParamsBda;
-    u64 passParamsBda;
+    u32 pad2;
 };
 
 #if !defined(__SLANG__)
@@ -561,30 +554,6 @@ struct GPU_ALIGN(16) GpuShadowProbeParams
     u32 pad1;
 };
 
-// 32 bytes: single GPU-driven debug text glyph or solid rectangle (glyphIndex == 0xFFFFFFFF).
-struct GPU_ALIGN(16) GpuDebugTextGlyph
-{
-    float posX;
-    float posY;
-    float sizeX;
-    float sizeY;
-    u32 glyphIndex;
-    u32 colorRgba;
-    u32 pad0;
-    u32 pad1;
-};
-
-// 32 bytes: root params for debugText.slang passed via BDA pointer.
-struct GPU_ALIGN(16) GpuDebugTextParams
-{
-    GPU_PTR(u64) fontBda; // One 8x8 bitmap per glyph.
-    GPU_PTR(GpuDebugTextGlyph) glyphsBda;
-    float screenWidth;
-    float screenHeight;
-    u32 glyphCount;
-    u32 pad0;
-};
-
 // 20 bytes: layout of ImDrawVert.
 struct GpuDebugUiVertex
 {
@@ -631,7 +600,6 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuVertex) == 32u, "GpuVertex must be 32 bytes.");
     static_assert(sizeof(GpuMeshlet) == 32u, "GpuMeshlet must be 32 bytes.");
     static_assert(sizeof(GpuVisibleCluster) == 32u, "GpuVisibleCluster must be 32 bytes.");
-    static_assert(sizeof(GpuPassPushData) == 16u, "GpuPassPushData must be 16 bytes.");
     static_assert(sizeof(GpuClusterLod) == 8u, "GpuClusterLod must be 8 bytes.");
     static_assert(sizeof(GpuLodGroup) == 32u, "GpuLodGroup must be 32 bytes.");
     static_assert(sizeof(GpuMeshData) == 64u, "GpuMeshData must be 64 bytes.");
@@ -650,8 +618,6 @@ struct GPU_ALIGN(16) GpuDebugUiParams
     static_assert(sizeof(GpuMaterial) == 80u, "GpuMaterial must be 80 bytes.");
     static_assert(sizeof(GpuLight) == 48u, "GpuLight must be 48 bytes.");
     static_assert(sizeof(GpuCullTask) == 16u, "GpuCullTask must be 16 bytes.");
-    static_assert(sizeof(GpuDebugTextGlyph) == 32u, "GpuDebugTextGlyph must be 32 bytes.");
-    static_assert(sizeof(GpuDebugTextParams) == 32u, "GpuDebugTextParams must be 32 bytes.");
     static_assert(sizeof(GpuDebugUiVertex) == 20u, "GpuDebugUiVertex must be 20 bytes.");
     static_assert(sizeof(GpuShadowLookup) == 64u, "GpuShadowLookup must be 64 bytes.");
     static_assert(sizeof(GpuShadowProbeSample) == 96u, "GpuShadowProbeSample must be 96 bytes.");

@@ -101,7 +101,6 @@ add_executable(lucid_runtime
     src/arena.cpp
     src/platform_linux.cpp
     src/gfx.cpp
-    src/debugOverlay.cpp
     src/debugUi.cpp
     src/framePass.cpp
     src/meshPass.cpp

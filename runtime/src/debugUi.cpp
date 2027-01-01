@@ -41,6 +41,19 @@ static constexpr const char *ShadingModeNames[] = { "Lit", "Meshlet ID", "Triang
                                                     "Lamp: Texel Size" };
 static_assert(ARRAY_COUNT(ShadingModeNames) == GpuShadingModeCount, "Every shading mode needs a name.");
 
+struct ControlInfo
+{
+    const char *pInput;
+    const char *pAction;
+};
+
+static constexpr ControlInfo Controls[] =
+{
+    { "W A S D", "Move" }, { "Drag", "Orbit, or turn while moving" }, { "Right-drag", "Pan" }, { "Scroll", "Zoom" },
+    { "R", "Reset the camera" }, { "M", "Next shading mode" }, { "P", "Shadow probe" }, { "V", "Next present mode" },
+    { "F2", "Debug UI" }, { "Esc", "Quit" }
+};
+
 static_assert(DebugUiMaxTextures < ShadowUiFirstMapViewId, "Texture ids must not overlap.");
 static_assert(sizeof(ImDrawVert) == sizeof(GpuDebugUiVertex), "GpuDebugUiVertex must match ImDrawVert.");
 static_assert(offsetof(ImDrawVert, uv) == offsetof(GpuDebugUiVertex, texCoordU), "ImDrawVert layout mismatch.");
@@ -138,6 +151,7 @@ static void buildLighting(const DebugUiStats &stats, DebugUiSettings *pSettings)
 static void buildLodErrorSlider(f32 *pErrorPixels);
 static void buildLodLegend(u32 lodLevelCount);
 static void buildView(const DebugUiStats &stats, DebugUiSettings *pSettings);
+static void buildControls();
 static void updateTexture(DebugUi *pUi, ImTextureData *pTextureData);
 static void createTexture(DebugUi *pUi, ImTextureData *pTextureData);
 static void copyTexels(const ImTextureData &textureData, const ImTextureRect &rect, DebugUiTexture *pTexture);
@@ -513,6 +527,7 @@ static void buildRendererTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSet
     buildCulling(stats, pSettings);
     buildLighting(stats, pSettings);
     buildView(stats, pSettings);
+    buildControls();
 }
 
 static void buildProfilerTab(DebugUi *pUi, const DebugUiStats &stats, DebugUiSettings *pSettings)
@@ -855,6 +870,19 @@ static void buildView(const DebugUiStats &stats, DebugUiSettings *pSettings)
         ImGui::SameLine();
         pSettings->isCameraResetRequested = ImGui::Button("Reset", ImVec2(-FLT_MIN, 0.0f));
         ImGui::SetItemTooltip("Shortcut: R");
+    }
+    uiEndPanel();
+}
+
+static void buildControls()
+{
+    if (uiBeginPanel("Controls"))
+    {
+        for (u32 i = 0u; i < ARRAY_COUNT(Controls); i += 1u)
+        {
+            uiBeginRow(Controls[i].pInput);
+            ImGui::TextUnformatted(Controls[i].pAction);
+        }
     }
     uiEndPanel();
 }
